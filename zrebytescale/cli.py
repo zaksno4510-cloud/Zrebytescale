@@ -1,0 +1,22 @@
+"""python -m zrebytescale folder <絵のフォルダ か 絵 …> -o <出力フォルダ>"""
+from __future__ import annotations
+
+import argparse
+import sys
+
+from . import __version__
+
+
+def main(argv=None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+    p = argparse.ArgumentParser(prog="zrebytescale", description="絵の拡大と直し（AI なし）")
+    p.add_argument("--version", action="version", version=__version__)
+    sub = p.add_subparsers(dest="what", required=True)
+    from .draw import enlargefolder
+    q = sub.add_parser("folder", help="絵を 1 枚ずつ拡大・直す（フォルダごと。止まっても続きから）")
+    enlargefolder.arguments(q)
+    q.set_defaults(run=enlargefolder.run_cli)
+    a = p.parse_args(argv)
+    return a.run(a)

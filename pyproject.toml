@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "zrebytescale"
+description = "絵の拡大と直し。描き直し・複数枚の重ね・診断と見張り。AI は使わない。"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+dependencies = ["numpy>=2.0", "scipy>=1.13", "opencv-python-headless>=4.10", "Pillow>=10"]
+dynamic = ["version"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+zrebytescale = "zrebytescale.cli:main"
+
+[tool.setuptools]
+packages = ["zrebytescale", "zrebytescale.draw", "zrebytescale.measure"]
+
+[tool.setuptools.dynamic]
+version = {attr = "zrebytescale.__version__"}
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

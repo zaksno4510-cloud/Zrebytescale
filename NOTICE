@@ -1,0 +1,15 @@
+Zrebytescale
+Copyright 2026 Zrebytescale の作者
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+含む物（同じ作者、Apache License 2.0）
+  zrebytescale/draw/      長編制作デスク v2.14（Copyright 2026 長編制作デスクの作者）から写した物
+  zrebytescale/measure/   Z-Resocorevec 2026-12-25 版（Copyright 2026 Z-Resocorevec の作者）から写した物
+  キャラクターの絵（作画見本_ナツ）と動きの記録（motion_book）は含みません。
+
+動かすのに要る物（このリポジトリには入れていません）
+  NumPy（BSD-3-Clause ほか）・SciPy（BSD-3-Clause）・Pillow（MIT-CMU）
+  OpenCV（Apache-2.0）・opencv-python-headless（MIT。配布物の中に FFmpeg = LGPL-2.1 を含みます）
+
+このソフトで作った絵と映像の権利は、このライセンスでは変わりません。
