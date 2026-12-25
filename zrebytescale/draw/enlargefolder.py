@@ -2,7 +2,7 @@
 """フォルダごと拡大・直す (独立 1「アップスケーラー（直すも含む）」, 2026-12-20).
 
     python -m zrebytescale folder <フォルダ か 絵 …> -o <出力フォルダ>     既定：2 倍、描き直しの混ぜ具合を絵ごとに決める（auto）
-        --method auto|split|mend|layers|drawn     --scale 2 | --height 2160      --same-size（大きさは変えず、直すだけ）
+        --method auto|kirei|split|mend|layers|drawn     --scale 2 | --height 2160      --same-size（大きさは変えず、直すだけ）
         --unblur       ぼけを測って戻す    --denoise 4    ノイズをならす     --fill    線ぎわの塗り漏れ・はみ出しを塗る
         --flat 自動|する|しない   色数の決まった絵（二値の線・セル）は、その色だけで拡大する
         --type 元のまま|png|tga|tif     --again（済みの絵も作り直す）     --json（進みを 1 行ずつ JSON で出す。ほかのソフトから呼ぶ時）
@@ -35,8 +35,9 @@ from . import picfile as PF
 
 RECORD = "_拡大の記録.json"
 VERSION = 3               # 3: auto and the diagnosis; 2: a veil keeps its thinness (drawing.outline_up); what an older one made is made again
-METHODS = ("auto", "split", "mend", "layers", "drawn")
+METHODS = ("auto", "kirei", "split", "mend", "layers", "drawn")
 LOOK = 30.0            # dB against the original, made small again: below it a person looks
+LOOKS = {"kirei": 20.0}      # きれいは、ぼけた絵ほど大きく変えるのが仕事なので、よほどの時だけ
 STEP = 0.7             # px of the original
 MOST = 8.0
 NEEDS = 2400           # bytes a px of the original, at twice its size (split: 10.3 GB for five of 772×1205)
@@ -105,11 +106,17 @@ def one(rgba: np.ndarray, k: float, method: str = "auto", style: str = "cel", de
         if fill:                                          # the fill's own colour is one of the picture's
             pic = _snap(pic, colours)
         return (HU.enlarge(pic, size, colours) if k > 1 else pic), {**told, "way": "色数のまま", "colours": len(colours)}
+    if method == "kirei":                                 # アニメ絵を、描き上げたようにきれいに。傷みは自分で読んで直す
+        if denoise or unblur or thick or ink != 1:
+            raise FolderError("--method kirei は、ぼけ・雑音・線の太さを自分で決めます。--unblur・--denoise・--thick・--ink は付けずに使ってください")
+        from ..kirei import enlarge
+        out, how = enlarge(pic, size)
+        return out, {**told, "way": "kirei", **how}
     pic, did = repaired(pic, denoise, unblur, repair)
     told.update(did)
     if k == 1 and method in ("auto", "split", "layers"):
         if not (denoise or fill or unblur or repair == "自動"):
-            raise FolderError("大きさを変えずに直す時は、--unblur（ぼけを戻す）・--denoise・--fill か、--method mend・drawn（線を引き直す）を付けてください")
+            raise FolderError("大きさを変えずに直す時は、--unblur（ぼけを戻す）・--denoise・--fill か、--method kirei（きれいにする）・mend・drawn（線を引き直す）を付けてください")
         return pic, {**told, "way": "直すだけ"}
     if method == "auto":
         if thick or ink != 1:                             # 線の太さ・濃さを変える時は、線を描き直した絵だけを使う
@@ -319,7 +326,7 @@ def _run(items, out, scale: float | None = 2.0, height: int | None = None, metho
     rows = [rows[k] for k in sorted(rows)]
     record["failed"] = failed
     _write_record(out, record)
-    look = sorted((r for r in rows if r["db"] < LOOK), key=lambda r: r["db"])
+    look = sorted((r for r in rows if r["db"] < LOOKS.get(r.get("way"), LOOK)), key=lambda r: r["db"])
     return {"rows": rows, "failed": failed, "look": look, "asked": len(todo), "seconds": round(time.monotonic() - start, 1)}
 
 
@@ -363,9 +370,9 @@ def arguments(p) -> None:
     p.add_argument("-o", "--out", type=Path, required=True, help="出力フォルダ（元の絵のフォルダの外。名前と並びは元のまま）")
     p.add_argument("--scale", type=float, default=2.0, help="倍率（1〜8、既定 2）")
     p.add_argument("--height", type=int, help="倍率の代わりに、出力の高さ（例 2160）")
-    p.add_argument("--same-size", action="store_true", help="大きさは変えず、直すだけ（--unblur・--denoise・--fill・--method mend・drawn と一緒に）")
+    p.add_argument("--same-size", action="store_true", help="大きさは変えず、直すだけ（--method kirei・mend・drawn か、--unblur・--denoise・--fill と一緒に）")
     p.add_argument("--repair", choices=("自動", "しない"), default="自動", help="自動（既定）：雑音・ぼけを測り、傷んでいる絵だけを直す。しない：指定した直しだけをする")
-    p.add_argument("--method", choices=METHODS, default="auto", help="auto（既定）：線の描き直しをどれだけ混ぜるかを、絵ごとに決める。split：線と色を分けて描き直す。mend：ぼけた線を引き直し、にじんだ面を塗り直す。layers：速い。drawn：部位の中だけで色を補う")
+    p.add_argument("--method", choices=METHODS, default="auto", help="auto（既定）：元に忠実に。線の描き直しをどれだけ混ぜるかを、絵ごとに決める。kirei：アニメ絵のぼけ・にじんだ色・小さな字を直し、線を細く濃く入れて、描き上げたようにきれいにする。split：線と色を分けて描き直す。mend：ぼけた線を引き直し、にじんだ面を塗り直す。layers：速い。drawn：部位の中だけで色を補う")
     p.add_argument("--style", choices=["cel", "paint"], default="cel", help="cel（既定。平らな色）か paint（塗りの絵）")
     p.add_argument("--unblur", action="store_true", help="ぼけの量を絵から測って戻す（ぼけていない絵は変えない。淡くなった線が、太らずに濃く戻る）")
     p.add_argument("--denoise", type=float, help="先に平らな所のノイズをならす（強さ、例 4）")

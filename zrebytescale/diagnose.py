@@ -14,7 +14,7 @@ import numpy as np
 from .draw.unblur import blur_of
 from .stack import noise_of
 
-BLOCKS = .12         # これより大きければ、ます目の跡がある（きれいな絵 64 枚の最大 .09、品質 50 の JPEG の 9 割が .15 以上）
+BLOCKS = .12         # これより大きければ、ます目の跡がある（きれいな絵 58 枚の最大 .05。品質 60 の JPEG は、どれも .26 以上）
 
 GRAIN = 3.6          # 0〜255：雑音がこれより大きければ、ならす（傷んでいない絵は、1/4 まで縮めて細かさを詰めても最大 3.5。σ 3 の雑音は 4 ほどに出る）
 SOFTEST = .69       # px：いちばん鋭い輪郭がこれより柔らかければ、ぼけている（傷んでいない絵 93 枚の最大 .67、σ 1.4 でぼかした絵の最小 .73）
@@ -40,7 +40,8 @@ class Told:
 
 
 def blocks_of(pic: np.ndarray) -> float:
-    """8 px ごとの境だけにある、となりとの段差の飛び出し（縦の境と横の境の、小さい方）。2 番目に強い列を引くので、4 px ごとの跡（WebP）は数えない"""
+    """8 px ごとの境だけにある、となりとの段差の飛び出し（縦の境と横の境の、小さい方）。2 番目に強い列を引くので、4 px ごとの跡（WebP）は数えない。
+    組ごとに、強い方の 3 割の列は除いて平均する（窓や看板の、まっすぐな線に引っ張られない）"""
     g = np.float32(pic[..., :3]) @ np.float32((.299, .587, .114))
     out = []
     for a in (g, g.T):
@@ -49,7 +50,7 @@ def blocks_of(pic: np.ndarray) -> float:
         d = np.abs(np.diff(a, axis=1))
         jump = np.maximum(d[:, 1:-1] - (d[:, :-2] + d[:, 2:]) / 2, 0)              # となりの変化より飛び出た分だけ（輪郭やなだらかな変化を数えない）
         jump = np.minimum(jump, 6.).mean(0)
-        by = np.sort([jump[i::8].mean() for i in range(8)])
+        by = np.sort([np.sort(jump[i::8])[:max(1, int(len(jump[i::8]) * .7))].mean() for i in range(8)])
         out.append(float((by[-1] - by[-2]) / np.sqrt(np.median(by) + .05)))
     return min(out)
 
