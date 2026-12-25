@@ -68,6 +68,25 @@ def pictures(items) -> list[tuple[Path, Path]]:
     return out
 
 
+def repaired(pic: np.ndarray, denoise: float | None = None, unblur: bool = False, repair: str = "自動") -> tuple[np.ndarray, dict]:
+    """(雑音をならし、ぼけを戻した絵, したこと)。repair 自動：測って、傷んでいる時だけ"""
+    told: dict = {}
+    if repair == "自動":                                    # 傷んでいる所だけを直す。傷んでいない絵には、何もしない
+        from ..diagnose import GRAIN, look
+        seen = look(pic)
+        told["seen"] = seen.dict()
+        unblur = unblur or seen.blurred
+        denoise = denoise or (min(seen.noise, 8.) if seen.noise > GRAIN else None)
+    if denoise:
+        from .denoise import denoise_frame
+        pic = np.dstack([denoise_frame(np.ascontiguousarray(pic[..., :3]), denoise)[0], pic[..., 3]])
+        told["denoise"] = denoise
+    if unblur:
+        from .unblur import undo
+        pic, told["unblur"] = undo(pic)
+    return pic, told
+
+
 def one(rgba: np.ndarray, k: float, method: str = "auto", style: str = "cel", denoise: float | None = None, fill: bool = False,
         flat: str = "自動", unblur: bool = False, thick: float = 0.0, ink: float = 1.0, repair: str = "自動") -> tuple[np.ndarray, dict]:
     """(the picture k times as large, what was done). k = 1: mended at its own size."""
@@ -86,19 +105,8 @@ def one(rgba: np.ndarray, k: float, method: str = "auto", style: str = "cel", de
         if fill:                                          # the fill's own colour is one of the picture's
             pic = _snap(pic, colours)
         return (HU.enlarge(pic, size, colours) if k > 1 else pic), {**told, "way": "色数のまま", "colours": len(colours)}
-    if repair == "自動":                                    # 傷んでいる所だけを直す。傷んでいない絵には、何もしない
-        from ..diagnose import GRAIN, look
-        seen = look(pic)
-        told["seen"] = seen.dict()
-        unblur = unblur or seen.blurred
-        denoise = denoise or (min(seen.noise, 8.) if seen.noise > GRAIN else None)
-    if denoise:
-        from .denoise import denoise_frame
-        pic = np.dstack([denoise_frame(np.ascontiguousarray(pic[..., :3]), denoise)[0], pic[..., 3]])
-        told["denoise"] = denoise
-    if unblur:
-        from .unblur import undo
-        pic, told["unblur"] = undo(pic)
+    pic, did = repaired(pic, denoise, unblur, repair)
+    told.update(did)
     if k == 1 and method in ("auto", "split", "layers"):
         if not (denoise or fill or unblur or repair == "自動"):
             raise FolderError("大きさを変えずに直す時は、--unblur（ぼけを戻す）・--denoise・--fill か、--method mend・drawn（線を引き直す）を付けてください")

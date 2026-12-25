@@ -1,4 +1,5 @@
 """python -m zrebytescale folder <絵のフォルダ か 絵 …> -o <出力フォルダ>
+python -m zrebytescale crop   <絵> --box 左,上,幅,高さ -o <出力の絵>
 python -m zrebytescale stack  <連番のフォルダ か 絵 …> -o <出力の絵 か フォルダ（--all）>"""
 from __future__ import annotations
 
@@ -19,6 +20,10 @@ def main(argv=None) -> int:
     q = sub.add_parser("folder", help="絵を 1 枚ずつ拡大・直す（フォルダごと。止まっても続きから）")
     enlargefolder.arguments(q)
     q.set_defaults(run=enlargefolder.run_cli)
+    from . import crop
+    q = sub.add_parser("crop", help="絵の一部を切り抜いて、大きくする")
+    crop.arguments(q)
+    q.set_defaults(run=crop.run_cli)
     from . import frames
     q = sub.add_parser("stack", help="少しずつずれた何枚かを重ねて、1 枚には無い細かさを取り戻す")
     frames.arguments(q)
