@@ -174,6 +174,8 @@ def solve(frames: list, roads: list, sees: list, start: np.ndarray, noise: float
         return pool.map(f, range(many))
     lam = smooth * var
     pin = None if near is None else np.float32(var * hold)[..., None]
+    room = 32.                                                           # 写真の明るさの範囲を、これより外れた値にはしない
+    low, high = min(float(f.min()) for f in frames) - room, max(float(f.max()) for f in frames) + room
     for _ in range(rounds):
         dx, dy = np.diff(X, axis=1, append=X[:, -1:]), np.diff(X, axis=0, append=X[-1:])
         q = lam / np.sqrt((dx ** 2 + dy ** 2).sum(2, keepdims=True) + SOFT ** 2)
@@ -191,6 +193,7 @@ def solve(frames: list, roads: list, sees: list, start: np.ndarray, noise: float
         for part in each(lambda i: roads[i].spread((frames[i] - roads[i].shoot(X)) * sees[i][..., None])):
             r += part / n
         p, rr = r.copy(), float((r * r).sum())
+        best, least = X.copy(), rr
         for _ in range(turns):
             Hp = H(p)
             bend = float((p * Hp).sum())
@@ -200,8 +203,13 @@ def solve(frames: list, roads: list, sees: list, start: np.ndarray, noise: float
             X += a * p
             r -= a * Hp
             new = float((r * r).sum())
+            if new < least:
+                best, least = X.copy(), new
+            elif new > 25 * least:                                       # 逆向きの道は近似なので、細かい縞などで発散することがある：いちばん良かった所へ戻る
+                break
             p = r + new / rr * p
             rr = new
+        X = np.clip(best, low, high)
     pool.shutdown()
     return X
 

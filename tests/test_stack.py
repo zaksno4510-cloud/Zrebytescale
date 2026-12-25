@@ -137,3 +137,20 @@ def test_near_things_that_move_more_than_far_ones_are_still_laid_together(draw):
     got = SK.stack(fr, 2, draw=SK.redraw(2) if draw else None)
     assert db(got.picture, true) > db(alone, true) + 2
     assert got.used[10:-10, 10:-10].mean() > 4.5
+
+
+@pytest.mark.parametrize("period", [1.7, 1.45, 1.25])
+def test_stripes_finer_than_a_pixel_do_not_blow_up(period):
+    n, k, r = 128, 16, np.random.default_rng(1)
+    a = cv2.resize(np.float32(r.uniform(60, 200, (16, 16))), (n * k, n * k), interpolation=cv2.INTER_CUBIC)
+    x = np.arange(n * k) / k
+    a[n * k // 4:n * k * 3 // 4, n * k // 4:n * k * 3 // 4] = (128 + 80 * np.sin(2 * np.pi * x / period))[None, n * k // 4:n * k * 3 // 4]
+    r, fr = np.random.default_rng(3), []
+    for i in range(16):
+        dx, dy = (0, 0) if i == 0 else r.uniform(-1.5, 1.5, 2)
+        b = cv2.warpAffine(a, np.float64([[1, 0, round(dx * k)], [0, 1, round(dy * k)]]), a.shape[::-1], flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_REFLECT_101)
+        fr.append(np.uint8(np.clip(np.rint(np.dstack([cv2.resize(b, (n, n), interpolation=cv2.INTER_AREA) + r.normal(0, 2, (n, n))] * 3)), 0, 255)))
+    got = SK.stack(fr, 4).picture
+    assert np.isfinite(got).all() and got.min() > -40 and got.max() < 295
+    back = cv2.resize(got, (n, n), interpolation=cv2.INTER_AREA)
+    assert np.abs(back - np.float32(fr[0]))[8:-8, 8:-8].mean() < 8
