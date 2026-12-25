@@ -23,8 +23,9 @@ FLAT = .006            # of the value: a difference this small is noise
 EDGE = 24.0            # 0–255 a px, after the second blur: an edge strong enough to be measured
 
 
-def blur_of(rgba: np.ndarray) -> float:
-    """How soft the picture's edges are, px (a Gaussian's sigma); 0: no edge to measure."""
+def blur_of(rgba: np.ndarray, share: float = .5) -> float:
+    """How soft the picture's edges are, px (a Gaussian's sigma); 0: no edge to measure. share .5: the middle edge; .05: nearly the sharpest
+    one (a picture painted softly still has a few sharp edges; one blurred as a whole has none)."""
     seen = _on_grey(rgba).astype(np.float32)
     grey = seen @ np.float32((.299, .587, .114))
     grey = cv2.GaussianBlur(grey, (0, 0), .5)                                       # grain would read as sharpness
@@ -36,7 +37,7 @@ def blur_of(rgba: np.ndarray) -> float:
         return 0.0
     strong = top & (b >= np.percentile(b[top], 60))
     ratio = np.maximum(a[strong] / b[strong], 1.001)
-    return float(np.sqrt(max(0.0, np.median(more ** 2 / (ratio ** 2 - 1)) - .25)))
+    return float(np.sqrt(max(0.0, np.quantile(more ** 2 / (ratio ** 2 - 1), share) - .25)))
 
 
 def _on_grey(rgba: np.ndarray) -> np.ndarray:

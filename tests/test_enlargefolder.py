@@ -188,7 +188,7 @@ class EnlargeFolderTest(unittest.TestCase):
         self.assertAlmostEqual(1, ink(got) / ink(was), delta=.12)
         self.assertLess(got[58:80, 88:106].min(), soft[58:80, 88:106].min() - 40, "dark again")
         self.assertLessEqual(int(got[..., :3].max()), 255)
-        self.assertEqual(2, len(EF.run([self.src], self.d / "直す", scale=1.0, say=lambda *_: None)["failed"]), "nothing to mend was said")
+        self.assertEqual(2, len(EF.run([self.src], self.d / "直す", scale=1.0, repair="しない", say=lambda *_: None)["failed"]), "nothing to mend was said")
 
     def test_files_that_cannot_say_what_they_hold(self):
         clear = cel()

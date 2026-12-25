@@ -116,3 +116,24 @@ def test_the_command_makes_one_or_all(tmp_path):
     assert len(list((tmp_path / "all").glob("*.png"))) == 6
     assert main(["stack", str(d), "-o", str(d), "--all"]) == 2
     assert main(["stack", str(d / "a8.png"), "-o", str(tmp_path / "x.png")]) == 2
+
+
+@pytest.mark.parametrize("draw", [False, True])
+def test_near_things_that_move_more_than_far_ones_are_still_laid_together(draw):
+    """視差：下（手前）ほど大きくずれる連番。絵ぜんたいで一つの動きでは合わない"""
+    n, k, r = 160, 4, np.random.default_rng(4)
+    a = big(n, k)
+    for y in range(24, n * k, 56):                                       # どの高さにも模様がある（道の敷石のつもり）
+        cv2.line(a, (0, y), (n * k, y + 20), (90, 80, 70), 4, cv2.LINE_AA)
+        for x in range(y % 90, n * k, 90):
+            cv2.line(a, (x, y), (x + 14, y + 56), (60, 60, 80), 4, cv2.LINE_AA)
+    X, Y = np.meshgrid(np.arange(n * k, dtype=np.float32), np.arange(n * k, dtype=np.float32))
+    fr = []
+    for s in (0, .4, .9, 1.3, 1.8, 2.2):
+        f = cv2.remap(a, X - np.float32(k * s) * (.3 + 2 * (Y / n / k) ** 2), Y, cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT_101)
+        fr.append(np.uint8(np.clip(np.rint(cv2.resize(f, (n, n), interpolation=cv2.INTER_AREA) + r.normal(0, 2, (n, n, 3))), 0, 255)))
+    true = cv2.resize(a, (n * 2, n * 2), interpolation=cv2.INTER_AREA)
+    alone = SK.redraw(2)(np.float32(fr[0])) if draw else cv2.resize(np.float32(fr[0]), None, fx=2, fy=2, interpolation=cv2.INTER_LANCZOS4)
+    got = SK.stack(fr, 2, draw=SK.redraw(2) if draw else None)
+    assert db(got.picture, true) > db(alone, true) + 2
+    assert got.used[10:-10, 10:-10].mean() > 4.5

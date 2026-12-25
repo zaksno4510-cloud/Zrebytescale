@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
+from .bend import Bend
 from .measure import align as AL
 from .shift import slide
 
@@ -28,6 +29,8 @@ TIGHT = .12         # 二回目（重ねた絵で言い当てた後）の、そ�
 SMOOTH = 1.         # なめらかさの重み（雑音の分散 ÷ 枚数 に掛ける）
 TRUST = .25         # 描き直しの絵の、まわりの明暗の幅に対する外れの見込み
 EVEN = 1.5          # 描き直しの絵の、平らな所での外れの見込み（0〜255）
+GAIN = .8            # 場所ごとに違う動きの道（視差）を使うのは、写真の食い違いがこの割合より小さくなる時だけ（視差の無い連番は .82 以上、有る連番は .76 以下だった）
+PATCH = 16           # px：雑音を読む区画
 MOVERS = 2          # 動いた物を、何組まで分けて合わせるか
 LEFT = .6           # 重ねた後の残りのうち、雑音とみなす割合（残りには、k 倍の絵でも表せない細かさも入っている）
 PART = .004         # 合わない所が、絵のこの割合より狭ければ、もう一度は合わせない
@@ -49,11 +52,24 @@ def _grey(a: np.ndarray) -> np.ndarray:
 
 
 def noise_of(a: np.ndarray) -> float:
-    """1 枚の絵の雑音の大きさ。となりと打ち消し合う差（まっすぐな変化には 0 になる形）の、小さい方の半分から読む。"""
+    """1 枚の絵の雑音の大きさ（0〜255。ふつうの雑音 σ の 1.3 倍ほどに出る）。となりと打ち消し合う差（まっすぐな変化には 0 になる形）を読む。
+    絵ぜんたいの小さい方の半分から読んだ値と、いちばん平らな区画から読んだ値の、小さい方。瓦や葉で埋まった絵の細かさを、雑音と間違えないため。"""
     k = np.float32([[1, -2, 1], [-2, 4, -2], [1, -2, 1]]) / 6
-    d = np.abs(cv2.filter2D(a, cv2.CV_32F, k).reshape(a.shape)[1:-1, 1:-1])
-    flat = d.max(2)
-    return float(np.median(d[flat <= np.quantile(flat, .5)]) / .40) if d.size else 0.
+    a = np.float32(a).reshape(a.shape[0], a.shape[1], -1)
+    d = np.abs(cv2.filter2D(a, cv2.CV_32F, k).reshape(a.shape)[1:-1, 1:-1]).max(2)
+    if not d.size:
+        return 0.
+    whole = float(np.median(d[d <= np.quantile(d, .5)]) / .40)
+    h, w = d.shape[0] // PATCH * PATCH, d.shape[1] // PATCH * PATCH
+    if h * w < 40 * PATCH ** 2:
+        return whole
+
+    def cut(x):
+        return x[:h, :w].reshape(h // PATCH, PATCH, w // PATCH, PATCH).swapaxes(1, 2).reshape(-1, PATCH ** 2)
+    inner = a[1:-1, 1:-1]
+    seen = cut((inner.min(2) > 8) & (inner.max(2) < 247)).mean(1) > .9        # 真っ白・真っ黒の所は、雑音が切れているので読まない
+    parts = cut(d)[seen] if seen.sum() >= 20 else cut(d)
+    return min(whole, float(np.quantile(np.quantile(parts, .25, axis=1), .05)) / .40 * .65)
 
 
 class _Road:
@@ -63,6 +79,7 @@ class _Road:
         h, w = size
         self.k, self.size = k, size
         inv = np.linalg.inv(np.vstack([M[:2], [0, 0, 1]]))[:2]          # 基準の場所 → 写真の場所
+        self.photo = inv
         far = np.float64([[0, 0, 1], [w - 1, 0, 1], [0, h - 1, 1], [w - 1, h - 1, 1]])
         move = far @ inv.T - far[:, :2]
         self.shift = move.mean(0)
@@ -210,6 +227,7 @@ def stack(frames: list, k: int = 2, at: int = 0, draw=None, noise: float | None 
         raise ValueError("写真の大きさが揃っていません")
     ref, size = fr[at], fr[at].shape[:2]
     noise = noise_of(ref) if noise is None else float(noise)
+    plain = noise
     none = np.zeros(size, bool)
     keep, roads, places = [ref], [_Road(np.eye(2, 3), size, k)], [None] * len(fr)
     places[at] = {"shift": [0., 0.], "error_px": 0., "used": True}
@@ -246,6 +264,17 @@ def stack(frames: list, k: int = 2, at: int = 0, draw=None, noise: float | None 
                     row.append(v)
                 mine.append(len(keep) - 1)
                 see = np.maximum(see, fit)
+            if not isinstance(roads[i], Bend):                           # 視差：場所ごとに動きが違い、いくつかの動きでは足りない写真だけ、道を入れ替える
+                road = Bend(_grey(ref), _grey(keep[i]), roads[i], size, k)
+                here = (inside[i] > 0) & (road.inside() > 0)
+                was = np.min([np.where(roads[j].inside() > 0, _off(keep[i], roads[j].shoot(big)), 255) for j in mine], axis=0)
+                if here.any() and _off(keep[i], road.shoot(big))[here].mean() < GAIN * was[here].mean():
+                    roads[i], inside[i] = road, road.inside()
+                    sees[i] = _fits(keep[i], road.shoot(big), noise, share) * inside[i]
+                    for j in reversed(mine[1:]):
+                        for row in (keep, roads, sees, who):
+                            del row[j]
+                    mine = [i]
             _share(keep, roads, sees, mine, big)
     part(base, LOOSE, MOVERS)
     X = solve(keep, roads, sees, base, noise, smooth=smooth, rounds=2, n=n)
@@ -257,6 +286,14 @@ def stack(frames: list, k: int = 2, at: int = 0, draw=None, noise: float | None 
     used, apart = np.clip(used.reshape(size), 0, n), _apart(roads[:n])
     many = np.clip((cv2.GaussianBlur(np.float32(used), (0, 0), 1.) - 1.2) / 2, 0, 1)[..., None]       # 0：ほぼ基準の 1 枚だけ　1：3 枚以上重なった
     near = hold = None
+    miss = np.abs(cv2.GaussianBlur(ref - _Road.shoot(roads[0], X), (0, 0), 1.5).reshape(ref.shape)).max(2)
+    doubt = np.clip((miss - .5 * plain - 1 - .04 * _span(ref, 5)) / (.5 * plain + 2), 0, 1)       # 検算：基準の写真と食い違う所は、重ねを信じない
+    doubt = cv2.dilate(np.float32(doubt), np.ones((5, 5), np.uint8))
+    many = many * (1 - doubt)[..., None]
+    if doubt.max() > .1:
+        wide = cv2.resize(doubt, None, fx=k, fy=k, interpolation=cv2.INTER_LINEAR)[..., None]
+        sees = sees[:1] + [see * np.clip(1 - r.shoot(wide)[..., 0], 0, 1) for see, r in zip(sees[1:], roads[1:])]
+        X = X + (base - X) * wide
     start = X
     if draw is not None:
         low = cv2.resize(X, size[::-1], interpolation=cv2.INTER_AREA).reshape(ref.shape)
@@ -272,15 +309,17 @@ def stack(frames: list, k: int = 2, at: int = 0, draw=None, noise: float | None 
     return Stacked(X, used, noise, places, apart)
 
 
-def redraw(k: int):
-    """stack の draw に渡す、描き直しの関数（1 枚の拡大 split と同じ）"""
-    from .draw.enlarge_set import shrink
-    from .draw.splitup import split_enlarge
-
+def redraw(k: int, method: str = "split"):
+    """stack の draw に渡す、1 枚からの拡大の関数。method：split（描き直しだけ。雑音の残る絵で強い）か auto（混ぜ具合を絵ごとに決める）"""
     def draw(a: np.ndarray) -> np.ndarray:
+        from .auto import enlarge
+        from .draw.enlarge_set import shrink
+        from .draw.splitup import split_enlarge
         a = np.clip(np.rint(a), 0, 255).astype(np.uint8)
         a = np.repeat(a, 3, 2) if a.shape[2] == 1 else a
         h, w = a.shape[:2]
-        big = split_enlarge(np.ascontiguousarray(np.dstack([a, np.full((h, w), 255, np.uint8)])), (w * k * 2, h * k * 2))[0]
-        return shrink(big, (w * k, h * k))[..., :3]
+        pic = np.ascontiguousarray(np.dstack([a, np.full((h, w), 255, np.uint8)]))
+        if method == "auto":
+            return enlarge(pic, (w * k, h * k))[0][..., :3]
+        return shrink(split_enlarge(pic, (w * k * 2, h * k * 2))[0], (w * k, h * k))[..., :3]
     return draw

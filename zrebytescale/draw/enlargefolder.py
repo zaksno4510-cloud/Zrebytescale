@@ -1,8 +1,8 @@
 # 元：長編制作デスク v2.14 anime/enlargefolder.py（Apache-2.0、同じ作者）。要る所だけを写した。
 """フォルダごと拡大・直す (独立 1「アップスケーラー（直すも含む）」, 2026-12-20).
 
-    python -m anime upscale-set <フォルダ か 絵 …> -o <出力フォルダ>     既定：2 倍、線と色を分けて（split）
-        --method split|mend|layers|drawn     --scale 2 | --height 2160      --same-size（大きさは変えず、直すだけ）
+    python -m zrebytescale folder <フォルダ か 絵 …> -o <出力フォルダ>     既定：2 倍、描き直しの混ぜ具合を絵ごとに決める（auto）
+        --method auto|split|mend|layers|drawn     --scale 2 | --height 2160      --same-size（大きさは変えず、直すだけ）
         --unblur       ぼけを測って戻す    --denoise 4    ノイズをならす     --fill    線ぎわの塗り漏れ・はみ出しを塗る
         --flat 自動|する|しない   色数の決まった絵（二値の線・セル）は、その色だけで拡大する
         --type 元のまま|png|tga|tif     --again（済みの絵も作り直す）     --json（進みを 1 行ずつ JSON で出す。ほかのソフトから呼ぶ時）
@@ -34,8 +34,8 @@ import numpy as np
 from . import picfile as PF
 
 RECORD = "_拡大の記録.json"
-VERSION = 2               # 2: a veil keeps its thinness (drawing.outline_up); what an older one made is made again
-METHODS = ("split", "mend", "layers", "drawn")
+VERSION = 3               # 3: auto and the diagnosis; 2: a veil keeps its thinness (drawing.outline_up); what an older one made is made again
+METHODS = ("auto", "split", "mend", "layers", "drawn")
 LOOK = 30.0            # dB against the original, made small again: below it a person looks
 STEP = 0.7             # px of the original
 MOST = 8.0
@@ -68,8 +68,8 @@ def pictures(items) -> list[tuple[Path, Path]]:
     return out
 
 
-def one(rgba: np.ndarray, k: float, method: str = "split", style: str = "cel", denoise: float | None = None, fill: bool = False,
-        flat: str = "自動", unblur: bool = False, thick: float = 0.0, ink: float = 1.0) -> tuple[np.ndarray, dict]:
+def one(rgba: np.ndarray, k: float, method: str = "auto", style: str = "cel", denoise: float | None = None, fill: bool = False,
+        flat: str = "自動", unblur: bool = False, thick: float = 0.0, ink: float = 1.0, repair: str = "自動") -> tuple[np.ndarray, dict]:
     """(the picture k times as large, what was done). k = 1: mended at its own size."""
     from . import hardup as HU
     if not 1 <= k <= MOST:
@@ -86,6 +86,12 @@ def one(rgba: np.ndarray, k: float, method: str = "split", style: str = "cel", d
         if fill:                                          # the fill's own colour is one of the picture's
             pic = _snap(pic, colours)
         return (HU.enlarge(pic, size, colours) if k > 1 else pic), {**told, "way": "色数のまま", "colours": len(colours)}
+    if repair == "自動":                                    # 傷んでいる所だけを直す。傷んでいない絵には、何もしない
+        from ..diagnose import GRAIN, look
+        seen = look(pic)
+        told["seen"] = seen.dict()
+        unblur = unblur or seen.blurred
+        denoise = denoise or (min(seen.noise, 8.) if seen.noise > GRAIN else None)
     if denoise:
         from .denoise import denoise_frame
         pic = np.dstack([denoise_frame(np.ascontiguousarray(pic[..., :3]), denoise)[0], pic[..., 3]])
@@ -93,10 +99,17 @@ def one(rgba: np.ndarray, k: float, method: str = "split", style: str = "cel", d
     if unblur:
         from .unblur import undo
         pic, told["unblur"] = undo(pic)
-    if k == 1 and method in ("split", "layers"):
-        if not (denoise or fill or unblur):
+    if k == 1 and method in ("auto", "split", "layers"):
+        if not (denoise or fill or unblur or repair == "自動"):
             raise FolderError("大きさを変えずに直す時は、--unblur（ぼけを戻す）・--denoise・--fill か、--method mend・drawn（線を引き直す）を付けてください")
         return pic, {**told, "way": "直すだけ"}
+    if method == "auto":
+        if thick or ink != 1:                             # 線の太さ・濃さを変える時は、線を描き直した絵だけを使う
+            method = "split"
+        else:
+            from ..auto import enlarge
+            out, how = enlarge(pic, size, style)
+            return out, {**told, "way": "auto", **how}
     from .enlarge_set import picture
     return picture(pic, k, method, style, thick, ink), {**told, "way": method}
 
@@ -212,8 +225,8 @@ def run(*args, **kwargs) -> dict:
             ES._NOW["cache"] = was
 
 
-def _run(items, out, scale: float | None = 2.0, height: int | None = None, method: str = "split", style: str = "cel", denoise: float | None = None,
-        fill: bool = False, flat: str = "自動", kind: str | None = None, again: bool = False, unblur: bool = False, thick: float = 0.0, ink: float = 1.0, jobs: int | None = 1, cache: str = "", say=print, tell=None) -> dict:
+def _run(items, out, scale: float | None = 2.0, height: int | None = None, method: str = "auto", style: str = "cel", denoise: float | None = None,
+        fill: bool = False, flat: str = "自動", kind: str | None = None, again: bool = False, unblur: bool = False, thick: float = 0.0, ink: float = 1.0, repair: str = "自動", jobs: int | None = 1, cache: str = "", say=print, tell=None) -> dict:
     out = Path(out)
     todo = pictures(items)
     for item in map(Path, items):
@@ -229,11 +242,11 @@ def _run(items, out, scale: float | None = 2.0, height: int | None = None, metho
     except (OSError, ValueError, KeyError):
         before = {}
     settings = dict(version=VERSION, scale=None if height else scale, height=height, method=method, style=style, denoise=denoise, fill=fill, flat=flat, unblur=unblur,
-                    thick=thick, ink=ink)
+                    thick=thick, ink=ink, repair=repair)
     record = {"settings": settings, "pictures": dict(before)}
     rows, failed, taken, first, twins, jobs_of = {}, [], {}, {}, [], []
     start, total = time.monotonic(), len(todo)
-    how = dict(method=method, style=style, denoise=denoise, fill=fill, flat=flat, unblur=unblur, thick=thick, ink=ink)
+    how = dict(method=method, style=style, denoise=denoise, fill=fill, flat=flat, unblur=unblur, thick=thick, ink=ink, repair=repair)
 
     def bad(name, src, error):
         failed.append({"name": src.name, "why": str(error) or type(error).__name__})
@@ -313,12 +326,12 @@ def run_cli(args) -> int:
         lines = {"say": lambda *_: None, "tell": tell}
     try:
         got = run(args.items, args.out, 1.0 if args.same_size else args.scale, args.height if not args.same_size else None, args.method, args.style,
-                  args.denoise, args.fill, args.flat, None if args.type == "元のまま" else args.type, args.again, args.unblur, args.thick, args.ink, args.jobs, **lines)
+                  args.denoise, args.fill, args.flat, None if args.type == "元のまま" else args.type, args.again, args.unblur, args.thick, args.ink, args.repair, args.jobs, **lines)
     except (FolderError, PF.PicFileError) as error:
         if args.json:
             tell({"event": "end", "code": 2, "why": str(error)})
             return 2
-        print(f"upscale-set: {error}")
+        print(f"folder: {error}")
         return 2
     if args.json:
         code = 1 if got["failed"] else 0
@@ -343,7 +356,8 @@ def arguments(p) -> None:
     p.add_argument("--scale", type=float, default=2.0, help="倍率（1〜8、既定 2）")
     p.add_argument("--height", type=int, help="倍率の代わりに、出力の高さ（例 2160）")
     p.add_argument("--same-size", action="store_true", help="大きさは変えず、直すだけ（--unblur・--denoise・--fill・--method mend・drawn と一緒に）")
-    p.add_argument("--method", choices=METHODS, default="split", help="split（既定）：線と色を分けて忠実に。mend：ぼけた線を引き直し、にじんだ面を塗り直す。layers：速い。drawn：部位の中だけで色を補う")
+    p.add_argument("--repair", choices=("自動", "しない"), default="自動", help="自動（既定）：雑音・ぼけを測り、傷んでいる絵だけを直す。しない：指定した直しだけをする")
+    p.add_argument("--method", choices=METHODS, default="auto", help="auto（既定）：線の描き直しをどれだけ混ぜるかを、絵ごとに決める。split：線と色を分けて描き直す。mend：ぼけた線を引き直し、にじんだ面を塗り直す。layers：速い。drawn：部位の中だけで色を補う")
     p.add_argument("--style", choices=["cel", "paint"], default="cel", help="cel（既定。平らな色）か paint（塗りの絵）")
     p.add_argument("--unblur", action="store_true", help="ぼけの量を絵から測って戻す（ぼけていない絵は変えない。淡くなった線が、太らずに濃く戻る）")
     p.add_argument("--denoise", type=float, help="先に平らな所のノイズをならす（強さ、例 4）")
