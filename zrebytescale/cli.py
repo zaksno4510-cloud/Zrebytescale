@@ -1,4 +1,5 @@
-"""python -m zrebytescale folder <絵のフォルダ か 絵 …> -o <出力フォルダ>"""
+"""python -m zrebytescale folder <絵のフォルダ か 絵 …> -o <出力フォルダ>
+python -m zrebytescale stack  <連番のフォルダ か 絵 …> -o <出力の絵 か フォルダ（--all）>"""
 from __future__ import annotations
 
 import argparse
@@ -18,5 +19,9 @@ def main(argv=None) -> int:
     q = sub.add_parser("folder", help="絵を 1 枚ずつ拡大・直す（フォルダごと。止まっても続きから）")
     enlargefolder.arguments(q)
     q.set_defaults(run=enlargefolder.run_cli)
+    from . import frames
+    q = sub.add_parser("stack", help="少しずつずれた何枚かを重ねて、1 枚には無い細かさを取り戻す")
+    frames.arguments(q)
+    q.set_defaults(run=frames.run_cli)
     a = p.parse_args(argv)
     return a.run(a)
