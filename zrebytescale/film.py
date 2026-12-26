@@ -443,6 +443,48 @@ def enlarge(frames: Iterable[np.ndarray], k: float, method: str = "kirei", jobs:
         yield from _along(drawn, k)
 
 
+class Kin:
+    """差分：基準の絵と、その一部だけが違う絵（目や口だけを描きかえた表情など）を、そろえて k 倍する。
+    直し方は、基準の絵で一度だけ決め、差分は、違う所だけを描く。だから、違わない所は 1 画素も違わず、貼った境も見えず、速い。
+    base：RGBA。how：draw.enlargefolder.one と同じ（fill・clear は使わない）。big・told：基準の絵の、k 倍の RGBA と、したこと"""
+
+    def __init__(self, base: np.ndarray, k: float, method: str = "kirei", **how):
+        from .draw.enlargefolder import decide, one
+        self.base, self.k, self.method, self.how = np.ascontiguousarray(base), k, method, how
+        h, w = self.base.shape[:2]
+        with room.drawing(max(1, cv2.getNumThreads())):
+            way = decide([self.base], k, method, **how)
+            if way.few:
+                self.big, self.told = one(self.base, k, method, **how)
+            else:
+                way = way.behind(self.base)
+                self.big, self.told = one(self.base, k, method, way=way, **how)
+                if way.unblur is None:                                           # 測ったぼけを、差分にも使う
+                    way = replace(way, unblur=self.told.get("unblur", 0.))
+        self.way, self.step = way.like(self.told), _step(k, way.stretched, w, h) if method in PARTLY else None
+
+    def draw(self, pic: np.ndarray) -> tuple[np.ndarray, dict]:
+        """(k 倍の RGBA, したこと)。told の drawn：描いた割合（0〜1）。ほとんど違う絵は、差分とは見ずに、その絵だけで直し方を決めて描く"""
+        from .draw.enlargefolder import one
+        if pic.shape != self.base.shape:
+            raise ValueError("差分は、基準の絵と同じ大きさの RGBA にしてください")
+        on = (pic != self.base).any(-1)
+        if not on.any():
+            return self.big, {**self.told, "drawn": 0.}
+        h, w = on.shape
+        on = cv2.dilate(np.uint8(on), np.ones((2 * REACH + 1,) * 2, np.uint8)) > 0
+        boxes = _areas(on, self.step)
+        with room.drawing(max(1, cv2.getNumThreads())):
+            if self.way.few or boxes == [(0, 0, w, h)]:
+                big, told = one(pic, self.k, self.method, **self.how)
+                return big, {**told, "drawn": 1.}
+            big = self.big
+            for x0, y0, x1, y1 in boxes:
+                part, _ = one(np.ascontiguousarray(pic[y0:y1, x0:x1]), self.k, self.method, way=self.way.within((x0, y0, x1, y1)), **self.how)
+                big = _paste(big, part, (x0, y0, x1, y1), on, self.k, False)
+        return big, {**self.told, "drawn": round(sum((q[2] - q[0]) * (q[3] - q[1]) for q in boxes) / (w * h), 3)}
+
+
 def _draw(frames, k, method, jobs, done, **how) -> Iterator[_Drawn]:
     """カットごとに直し方を決めて、変わった所だけを描く"""
     from . import borrow

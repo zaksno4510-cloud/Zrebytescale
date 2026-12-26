@@ -326,7 +326,27 @@ def test_half_sized_colour_of_a_film_leaves_no_stripes(big):
     out, how = KR.enlarge(rgba(film), T.shape[1::-1])
     raw, _ = KR.enlarge(rgba(film), T.shape[1::-1], way=KR.Way(CL.replace(CL.read(film), paired=0., bleed=.8)))              # 知らずに解くと
     plain = cv2.resize(film, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+    assert CL.read(film).noise >= CL.MOVIE > CL.read(a).noise, "圧縮の狂いは、平らな所には出ないので、読みに足す"
     assert how["paired"] and colour(out)[0] < .9 * colour(plain)[0] and colour(out)[0] < .65 * colour(raw)[0] and colour(out)[1] < .85 * colour(raw)[1]
+
+
+def test_errors_of_a_compressed_film_are_not_sharpened(big):
+    """圧縮は、線や縁のそばの値を狂わせる。それを絵の情報と信じて鋭くすると、白いふちやざらつきになる"""
+    a = cv2.imdecode(cv2.imencode(".png", spoiled(big, .8))[1], 1)
+    a = cv2.imdecode(cv2.imencode(".jpg", a, [cv2.IMWRITE_JPEG_QUALITY, 75])[1], 1)
+    a = cv2.bilateralFilter(a, 5, 6, 2)                                           # 動画の後始末（ます目の跡と、平らな所のざらつきは、ならされて消える）
+    film = cv2.cvtColor(cv2.cvtColor(a, cv2.COLOR_RGB2YUV_I420), cv2.COLOR_YUV2RGB_I420)
+    T, way = np.float32(made(big, 2)), KR.decide(film)
+    near = np.ones((5, 5), np.uint8)
+
+    def over(q):
+        """正解のまわりの、いちばん明るい所・暗い所をこえた量"""
+        q = np.float32(q[..., :3])
+        return float(np.sqrt((np.maximum(np.maximum(q - cv2.dilate(T, near), cv2.erode(T, near) - q), 0) ** 2).mean()))
+    new, _ = KR.enlarge(rgba(film), T.shape[1::-1], way=way)
+    old, _ = KR.enlarge(rgba(film), T.shape[1::-1], way=CL.replace(way, dirt=CL.replace(way.dirt, noise=CL.QUIET, fine=.7 * CL.QUIET)))
+    assert way.dirt.paired and over(new) < .9 * over(old)
+    assert np.square(np.float32(new[..., :3]) - T).mean() < np.square(np.float32(old[..., :3]) - T).mean()
 
 
 @pytest.mark.parametrize("blur, low, high", [(0, .1, .24), (.3, .2, .36), (.45, .38, .55), (.6, .52, .7), (1., .84, 1.08)])

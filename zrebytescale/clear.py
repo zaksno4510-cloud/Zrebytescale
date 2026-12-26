@@ -41,6 +41,7 @@ PRESSED = 1.15                           # px：JPEG や動画が、色だけに
 PAIRED, COLOURED = .16, 200              # となりの px との色の差が、ひとつおきにだけある：小さい方が、大きい方のこの割合より少ない。それを見るのに要る、色の境の数
 SQUARED = .07                            # 8×8 の升にそろえた時だけ、細かい波が 0 になる割合がこれより多ければ、JPEG（圧縮していない絵は .03 まで、JPEG は画質 95 でも .2 から）
 ROUND, ALIKE = 20, (8., 9., 1.2)         # px：まだらをならす広さ。0〜255：同じと見なす明るさ・色の差。px：先に色だけならす幅
+MOVIE = 2.6                              # 0〜255：動画のコマに見込む雑音の下限。圧縮は、平らな所のざらつきは消すのに、線や縁のそばの値を狂わせるので、読みには出ない（crf 14〜32 の 50 枚で決めた）
 CEL = .08, .2                            # 平らな塗りの割合が、これより少なければ塗りの絵、多ければセル塗り・字の絵
 OWN, FADE = .35, (.4, .8)                # px：ぼけの無い絵でも、読みはこのくらいに出る（二乗で引く）。引くのは、読みがこの範囲より小さい時だけ
 LINES, SLIM = 40, .35                    # 細い線の太り方を信じるのに要る線の数。px：ぼけがこれより大きければ、波の読みの方を使う
@@ -457,7 +458,7 @@ def read(pic: np.ndarray) -> Dirt:
         got = _bleed_of(Y[..., 1:], over)
         bleed = max(bleed, min(got, WIDEST)) if got > max(blur, OWN) + .3 else bleed
     m = max(m, 2.5 * jpeg)
-    much = max(noise * 1.2, QUIET + 3 * min(m / 2.5, 1))                          # 色の傷んだ絵は、明るさもざらついている
+    much = max(noise * 1.2, QUIET + 3 * min(m / 2.5, 1), MOVIE * paired)          # 色の傷んだ絵は、明るさもざらついている
     return Dirt(blur, much, bleed, m, jpeg, float(paired), float(pressed), over, max(.7 * much if pressed or m > SPECK else noise, STILL))
 
 

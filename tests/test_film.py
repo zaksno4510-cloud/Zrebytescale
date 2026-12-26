@@ -268,6 +268,26 @@ class Folder:
         return np.asarray(Image.open((out or s.out) / name))
 
 
+@pytest.mark.parametrize("method", ("auto", "kirei", "kukkiri"))
+def test_an_expression_is_drawn_only_where_it_differs(method):
+    """差分（口だけが違う絵）：違わない所は基準の絵と 1 画素も違わず、違う所は、まるごと描いた時と同じに見える"""
+    def drawn(mouth):
+        a = small(cv2.GaussianBlur(np.float32(scene(160, mouth)), (0, 0), .7 * U))
+        cover = small(cv2.GaussianBlur(cv2.ellipse(np.zeros((160 * U,) * 2, np.float32), (80 * U, 84 * U), (66 * U, 70 * U), 0, 0, 360, 255, -1), (0, 0), .7 * U))
+        return np.uint8(np.rint(np.dstack([a, cover])))
+    base, other = drawn(0), drawn(1)
+    kin = F.Kin(base, 2, method)
+    got, told = kin.draw(other)
+    on = np.repeat(np.repeat(cv2.dilate(np.uint8((base != other).any(-1)), np.ones((25, 25), np.uint8)), 2, 0), 2, 1) > 0
+    assert 0 < told["drawn"] < .5 and got.shape == (320, 320, 4)
+    assert np.array_equal(got[~on], kin.big[~on]) and off(got, kin.big)[on].max() > 50
+    assert np.sqrt((off(got, one(other, 2, method)[0])[on] ** 2).mean()) < 2.5
+    same, told = kin.draw(base.copy())
+    assert np.array_equal(same, kin.big) and told["drawn"] == 0
+    apart = np.uint8(np.clip(np.int16(base[:, ::-1]) + 9, 0, 255))
+    assert np.array_equal(kin.draw(apart)[0], one(apart, 2, method)[0]), "ほとんど違う絵は、その絵だけで決める"
+
+
 @pytest.fixture
 def folder(tmp_path):
     return Folder(tmp_path)
