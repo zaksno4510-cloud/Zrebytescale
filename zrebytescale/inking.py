@@ -169,6 +169,30 @@ def small(X, k):
     return X if k == 1 else cv2.resize(X, (X.shape[1] // k, X.shape[0] // k), interpolation=cv2.INTER_AREA).reshape(X.shape[0] // k, X.shape[1] // k, -1)
 
 
+def crisp(X, s, rounds):
+    """境の途中の色を、両側の色のどちらかへ寄せ切る。最後に、縁に沿ってならして、段々を消す"""
+    for _ in range(rounds):
+        F = Flow(X, s)
+        X = shock(F.along(X, .5, np.clip(F.sure * 1.4 - .25, 0, 1)), F, 1.)
+    F = Flow(X, s)
+    return F.along(soft(X, .12 * s), .7, np.clip(F.sure * 1.6 - .3, 0, 1))
+
+
+def missed(X, pic, dirt):
+    """描いた絵 X を、ぼかして縮めた時の、入力 pic との外れ"""
+    return np.float32(pic) - shrink(small(X, X.shape[1] // pic.shape[1] // 2), dirt.blur, dirt.over)
+
+
+def stand(X, pic, dirt, rounds=(2, 2), much=.7):
+    """ぼけを解いた絵 X の、境を立て切った物。ぼかして縮めると入力に戻るように、外れを足しては立て直す。rounds：立てる回数（初め, 足した後…）"""
+    s = X.shape[1] / pic.shape[1]
+    H, add = crisp(X, s, rounds[0]), 0
+    for n in rounds[1:]:
+        add = add + much * cv2.resize(missed(H, pic, dirt), X.shape[1::-1], interpolation=cv2.INTER_CUBIC)
+        H = np.clip(crisp(np.float32(X + add), s, n), 0, 255)
+    return H
+
+
 def fit(X, pic, blur, noise=0., bleed=None, over=0., b=.8):
     """ぼかして縮めた時の、元の絵とのずれを足し戻す（雑音ぶんは追わない）。色は、色のにじみ bleed で比べる（でないと、にじんだ色へ引き戻す）"""
     k = X.shape[1] // pic.shape[1]

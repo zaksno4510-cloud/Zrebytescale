@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from functools import lru_cache
 
 import cv2
 import numpy as np
@@ -82,27 +83,31 @@ def strength(picture: np.ndarray, widest: int = WIDEST, dark=DARK) -> np.ndarray
     return (cover * sure_line).astype(np.float32)
 
 
+@lru_cache(1)
+def _peel() -> tuple[np.ndarray, np.ndarray]:
+    """Zhang–Suen's two passes as tables: the eight neighbours as bits (N, NE, E, SE, S, SW, W, NW) → may the pixel go."""
+    b = np.arange(256)[:, None] >> np.arange(8) & 1
+    many = b.sum(1)
+    ok = (many >= 2) & (many <= 6) & (((b == 0) & (np.roll(b, -1, 1) == 1)).sum(1) == 1)
+    n, e, s, w = (b[:, i] for i in (0, 2, 4, 6))
+    return ok & (n * e * s == 0) & (e * s * w == 0), ok & (n * e * w == 0) & (n * s * w == 0)
+
+
 def thin(mask: np.ndarray) -> np.ndarray:
-    """One-pixel skeleton of a boolean mask (Zhang–Suen)."""
+    """One-pixel skeleton of a boolean mask (Zhang–Suen). Only the pixels still set are looked at."""
     img = np.pad(mask.astype(np.uint8), 1)
+    w, flat = img.shape[1], img.reshape(-1)
+    at, near = np.flatnonzero(flat), (-w, 1 - w, 1, w + 1, w, w - 1, -1, -w - 1)
     while True:
-        changed = False
-        for step in (0, 1):
-            p = img
-            n = [p[:-2, 1:-1], p[:-2, 2:], p[1:-1, 2:], p[2:, 2:], p[2:, 1:-1], p[2:, :-2], p[1:-1, :-2], p[:-2, :-2]]
-            count = sum(x.astype(np.int32) for x in n)
-            ring = n + [n[0]]
-            turns = sum(((ring[i] == 0) & (ring[i + 1] == 1)).astype(np.int32) for i in range(8))
-            p2, p4, p6, p8 = n[0], n[2], n[4], n[6]
-            if step == 0:
-                c = (p2 * p4 * p6 == 0) & (p4 * p6 * p8 == 0)
-            else:
-                c = (p2 * p4 * p8 == 0) & (p2 * p6 * p8 == 0)
-            gone = (p[1:-1, 1:-1] == 1) & (count >= 2) & (count <= 6) & (turns == 1) & c
-            if gone.any():
-                img[1:-1, 1:-1][gone] = 0
-                changed = True
-        if not changed:
+        had = len(at)
+        for table in _peel():
+            code = np.zeros(len(at), np.uint8)
+            for i, o in enumerate(near):
+                code |= flat[at + o] << i
+            gone = table[code]
+            flat[at[gone]] = 0
+            at = at[~gone]
+        if len(at) == had:
             return img[1:-1, 1:-1].astype(bool)
 
 

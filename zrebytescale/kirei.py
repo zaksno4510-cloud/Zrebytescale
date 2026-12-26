@@ -143,8 +143,8 @@ def _piece(a, t, b, l, r, k=1, edge=EDGE):                       # noqa: E741
     return np.array(a[fold(np.arange(y0, y1), h)[:, None], fold(np.arange(x0, x1), w)], np.float32)
 
 
-def _paint(f, dirt, need, threads, text, told, cel=None, ends=None):
-    """RGB（float）→ need 倍以上の細かさの、描き上げた絵（uint8）と、その倍率"""
+def _paint(f, dirt, need, threads, text, told, cel=None, ends=None, over=None):
+    """RGB（float）→ need 倍以上の細かさの、描き上げた絵（uint8）と、その倍率。over：4 倍に描いた絵に、上から描く物（kukkiri）"""
     h, w = f.shape[:2]
     again = is_cel(f) if cel is None else cel                    # 線画・セル塗り・字の絵
     f, dirt = even(f, dirt)
@@ -180,7 +180,7 @@ def _paint(f, dirt, need, threads, text, told, cel=None, ends=None):
     if dirt.blur > AGAIN[0]:
         ink, glow = pull(two.copy(), firmer)
     told["ends"] = ink, glow
-    K = 2 if need <= 1.001 else 4
+    K = 2 if need <= 1.001 and over is None else 4
     plan = lettering.find(two, dirt.blur, dirt.noise) if text and dirt.blots < SPOTTED else None           # 色やざらつきで汚れた絵では、字の形を決めつけない
     if plan is not None:
         told["lettering"] = round(plan.share(), 4)
@@ -194,6 +194,10 @@ def _paint(f, dirt, need, threads, text, told, cel=None, ends=None):
             X = np.clip(lettering.write(X, half, _piece(f, *at), plan, (2 * (t - e), 2 * (l - e)), dirt), 0, 255)
         out[K * t:K * b, K * l:K * r] = np.uint8(np.rint(X[K * e:-K * e, K * e:-K * e]))
     _each(draw, h, w, threads)
+    if over is not None:
+        two = None                                               # 途中の絵は、もう要らない
+        where = None if plan is None else np.clip(lettering._cells(plan.where, 2 * h, 2 * w, cv2.INTER_LINEAR)[::2, ::2], 0, 1)
+        out = over(out, f, dirt, (ink, glow), where, threads)
     return out, K
 
 
@@ -267,8 +271,8 @@ def decide(rgba: np.ndarray, stretched: float | None = None, wide: int | None = 
     return Way(read(_less(f, n)), m * n, wide=n)
 
 
-def enlarge(rgba: np.ndarray, size: tuple[int, int], teach: np.ndarray | None = None, text: bool = True, way: Way | None = None, threads: int | None = None) -> tuple[np.ndarray, dict]:
-    """(size の RGBA, 決めたこと)。teach：傷みを読むのに使う、切り抜く前の絵（無ければ rgba 自身）。way：もう決めてある描き方（連番）"""
+def enlarge(rgba: np.ndarray, size: tuple[int, int], teach: np.ndarray | None = None, text: bool = True, way: Way | None = None, threads: int | None = None, over=None) -> tuple[np.ndarray, dict]:
+    """(size の RGBA, 決めたこと)。teach：傷みを読むのに使う、切り抜く前の絵（無ければ rgba 自身）。way：もう決めてある描き方（連番）。over：_paint へ渡す物"""
     way = way or decide(rgba if teach is None else teach)
     h, w = rgba.shape[:2]
     clear = rgba.shape[2] == 4 and not (rgba[..., 3] == 255).all()
@@ -284,13 +288,13 @@ def enlarge(rgba: np.ndarray, size: tuple[int, int], teach: np.ndarray | None = 
         told.update(wide=way.wide, blur=round(dirt.blur * way.wide, 2), bleed=round(dirt.bleed * way.wide, 2))
     need = size[0] / small[0]
 
-    def make(f, cel=None, ends=None):
-        X, K = _paint(f, dirt, need, threads, text, told, cel, ends)
+    def make(f, cel=None, ends=None, over=None):
+        X, K = _paint(f, dirt, need, threads, text, told, cel, ends, over)
         while K < need * (.999 if K < 16 else NEAR):
             X, K = _more(X, threads), K * 2
         return X if X.shape[1::-1] == tuple(size) else cv2.resize(X, tuple(size), interpolation=cv2.INTER_AREA if K >= need else cv2.INTER_CUBIC)
     rgb = _fill(rgba[..., :3], rgba[..., 3]) if clear else rgba[..., :3]
-    out = make(less(rgb), way.cel, way.ends)
+    out = make(less(rgb), way.cel, way.ends, over)
     ends = told.pop("ends")
     if clear:
         a = _edge(make(less(np.repeat(rgba[..., 3:], 3, 2)))[..., 1], rgba[..., 3])

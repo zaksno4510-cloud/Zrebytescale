@@ -572,9 +572,9 @@ class Proof:
         return np.clip(X, np.minimum(s.low, c - s.down), np.maximum(s.high, o + s.up))
 
 
-def solve(pic: np.ndarray, dirt: Dirt, k: int = 2, flat=.1, start: np.ndarray | None = None, steps=STEPS, turns: int = TURNS, quiet: float = QUIET) -> np.ndarray:
+def solve(pic: np.ndarray, dirt: Dirt, k: int = 2, flat=.1, start: np.ndarray | None = None, steps=STEPS, turns: int = TURNS, quiet: float = QUIET, power: float | None = None) -> np.ndarray:
     """k 倍の細かさで、ぼけ・にじみ・まだらを解いた絵（ふちの 16 px ほどは当てにならないので、広めに渡して切る）。
-    flat：面を平らにする強さ（px ごとでもよい）。start：解き始めの絵（無ければ、なめらかに拡大した入力）。quiet：色の雑音の下限"""
+    flat：面を平らにする強さ（px ごとでもよい）。start：解き始めの絵（無ければ、なめらかに拡大した入力）。quiet：色の雑音の下限。power：小さいほど、面は平らに、境は切り立つ"""
     f = ycc(pic)
     S = Wave(f, k, (dirt.blur, dirt.bleed, dirt.bleed), (dirt.noise, max(dirt.noise * .8, quiet), max(dirt.noise * .8, quiet)), (0, dirt.blots, dirt.blots), dirt.over)
     X = cv2.resize(f, None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC) if start is None else ycc(start)
@@ -585,7 +585,7 @@ def solve(pic: np.ndarray, dirt: Dirt, k: int = 2, flat=.1, start: np.ndarray | 
             m = _size(x, y)
             sx, sy = _slow(x, m, k), _slow(y, m, k)
             x, y = x - sx, y - sy
-            t = np.maximum(1 - flat / be * _size(x, y) ** (POWER - 2), 0)         # 小さな差は消し、大きな差は残す
+            t = np.maximum(1 - flat / be * _size(x, y) ** ((power or POWER) - 2), 0)                       # 小さな差は消し、大きな差は残す
             x, y = x * t + sx, y * t + sy
             X = S.solve(be * S.D + HOLD, be * (np.roll(x, 1, 1) - x + np.roll(y, 1, 0) - y) + HOLD * X)
     return np.clip(rgb(proof.cut(X)), 0, 255)
