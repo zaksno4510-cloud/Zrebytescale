@@ -303,6 +303,24 @@ def test_blots_are_told_from_fine_coloured_detail(big):
     assert 2.5 < CL.read(_blotted(np.float32(small), 5)).blots < 10
 
 
+def test_half_sized_colour_of_a_film_leaves_no_stripes(big):
+    """動画の色は半分の細かさで、2×2 px ずつ同じ値のまま渡される。その段々を、くっきりさせない"""
+    a = spoiled(big, .8)
+    film = cv2.cvtColor(cv2.cvtColor(a, cv2.COLOR_RGB2YUV_I420), cv2.COLOR_YUV2RGB_I420)
+    assert not CL.read(a).paired and CL.read(film).paired and CL.read(film[1:, 1:]).paired
+    assert not any(CL.read(q).paired for q in (cv2.GaussianBlur(a, (0, 0), 1.5), np.repeat(a[..., :1], 3, 2)))
+    T = made(big, 2)
+
+    def colour(q):
+        """(色のずれ, 行ったり来たりの多さ)"""
+        c, t = CL.ycc(q[..., :3])[..., 1:], CL.ycc(T)[..., 1:]
+        return float(np.sqrt(((c - t) ** 2).mean())), float(np.abs(c[:, 2:] - 2 * c[:, 1:-1] + c[:, :-2]).mean() / np.abs(c[:, 1:] - c[:, :-1]).mean())
+    out, how = KR.enlarge(rgba(film), T.shape[1::-1])
+    raw, _ = KR.enlarge(rgba(film), T.shape[1::-1], way=KR.Way(CL.replace(CL.read(film), paired=0., bleed=.8)))              # 知らずに解くと
+    plain = cv2.resize(film, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+    assert how["paired"] and colour(out)[0] < .9 * colour(plain)[0] and colour(out)[0] < .65 * colour(raw)[0] and colour(out)[1] < .85 * colour(raw)[1]
+
+
 @pytest.mark.parametrize("blur, low, high", [(0, .1, .24), (.3, .2, .38), (.45, .4, .62), (.6, .52, .74), (1., .82, 1.1)])
 def test_how_blurred_a_drawing_is_comes_out_of_the_drawing_itself(blur, low, high):
     """ぼけの無い絵を「少しぼけている」と読むと、くっきりした線を削りすぎる"""

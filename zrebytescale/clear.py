@@ -32,7 +32,8 @@ PROOF = 12.                              # 入力に見える細い跡の、何�
 SPOT, SPECK = 1.6, .8                    # px：色のまだらの、ひとつの広がり。0〜255：これより弱いまだらは、無いのと同じ
 EVENLY, OWNED = .83, .47                 # いちばん静かな升と、ふつうの升の、色のむらの比：まだらだけの絵で .83、細かい絵柄だけの絵では .47 まで
 WIDEST = 3.2                             # px：解く色のにじみの上限
-PRESSED = 1.15                           # px：JPEG が色だけに足すにじみ（画質 40〜92 の絵 6 枚で決めた）
+PRESSED = 1.15                           # px：JPEG や動画が、色だけに足すにじみ（画質 40〜92 の絵 6 枚で決めた）
+PAIRED, COLOURED = .3, 40                # となりの px との色の差が、ひとつおきにだけある：小さい方が、大きい方のこの割合より少ない。それを見るのに要る、色の境の数
 ROUND, ALIKE = 20, (8., 9., 1.2)         # px：まだらをならす広さ。0〜255：同じと見なす明るさ・色の差。px：先に色だけならす幅
 CEL = .08, .2                            # 平らな塗りの割合が、これより少なければ塗りの絵、多ければセル塗り・字の絵
 OWN, FADE = .3, (.35, .5)                # px：ぼけの無い絵でも、波の読みはこのくらいに出る（二乗で引く）。塗りの絵で引くのは、読みがこの範囲より小さい時だけ
@@ -60,6 +61,7 @@ class Dirt:
     bleed: float         # 色のぼけ（σ、px）
     blots: float         # 色のまだら（0〜255）
     jpeg: float          # JPEG のます目の跡（0〜1）
+    paired: float = 0.   # 1：色が 2×2 px ずつ同じ値で並んでいる（動画の、半分の細かさの色を、そのまま引き伸ばした物）
 
     def dict(self) -> dict:
         return {k: round(float(v), 2) for k, v in asdict(self).items()}
@@ -227,6 +229,21 @@ def _bleed_of(c) -> float:
     return float(np.median([_blur_of(t, noise)[0] for t in _busy(q)]))
 
 
+def _paired(c) -> bool:
+    """色が、2 px ずつ同じ値で並んでいるか。動画の色は半分の細かさで、多くの道具は、それをそのまま 2×2 px に並べる。c：(h, w, 2)"""
+    def one(d):
+        d = np.maximum(np.abs(d).max(2) - 3., 0)                                  # 3：0〜255 に丸めた時の揺れ
+        a, b = d[:, ::2], d[:, 1::2]
+        return max((a > 0).sum(), (b > 0).sum()) > COLOURED and min(a.sum(), b.sum()) < PAIRED * max(a.sum(), b.sum())
+    return one(c[:, 1:] - c[:, :-1]) and one((c[1:] - c[:-1]).transpose(1, 0, 2))
+
+
+def _unpair(Y) -> None:
+    """2 px ずつ並んだ色を、なめらかにつなぐ（間を直線で埋めたのと、ちょうど同じになる）"""
+    q = np.float32((.25, .5, .25))
+    Y[..., 1:] = cv2.sepFilter2D(np.ascontiguousarray(Y[..., 1:]), cv2.CV_32F, q, q, borderType=cv2.BORDER_REPLICATE)
+
+
 def flat_share(y) -> float:
     """平らな塗りの割合。塗りの絵は .07 まで、セル塗りや字の絵は .12 から"""
     g, k = soft(y, 1.), np.ones((5, 5), np.uint8)
@@ -240,6 +257,9 @@ def read(pic: np.ndarray) -> Dirt:
         return Dirt(SHARPEST, QUIET, SHARPEST, 0., 0.)
     Y = ycc(f)
     y = Y[..., 0]
+    paired = _paired(Y[..., 1:])
+    if paired:
+        _unpair(Y)
     rough = noise_of(f)
     seen = [_blur_of(t, max(rough / 1.3, .5)) for t in _busy(y)]
     blur, noise = (float(np.median(q)) for q in zip(*seen))
@@ -248,19 +268,23 @@ def read(pic: np.ndarray) -> Dirt:
     m = _blots(y, (Y[..., 1], Y[..., 2]))
     blur = min(q for q in (_less(blur, cel, (1 - jpeg) * (1 - min(m / 2.5, 1))), _step(y, rough), _thin(y, rough)) if q is not None)
     blur = float(np.clip(blur + .2 * jpeg, SHARPEST, SOFTEST))                    # ます目の圧縮は、線のまわりに細かい汚れを足すので、ぼけが小さめに出る
-    bleed = float(np.hypot(blur, max(1.6 * min(m / 2.5, 1), PRESSED * min(2 * jpeg, 1))))
+    bleed = float(np.hypot(blur, max(1.6 * min(m / 2.5, 1), PRESSED * max(min(2 * jpeg, 1), paired))))
     if m < SPECK and jpeg < .3:                                                   # まだらや JPEG の汚れの無い絵なら、色のにじみも直に読める
         got = _bleed_of(Y[..., 1:])
         bleed = max(bleed, min(got, WIDEST)) if got > max(blur, OWN) + .3 else bleed
     m = max(m, 2.5 * jpeg)
-    return Dirt(blur, max(noise * 1.2, QUIET + 3 * min(m / 2.5, 1)), bleed, m, jpeg)          # 色の傷んだ絵は、明るさもざらついている
+    return Dirt(blur, max(noise * 1.2, QUIET + 3 * min(m / 2.5, 1)), bleed, m, jpeg, float(paired))          # 色の傷んだ絵は、明るさもざらついている
 
 
 def even(pic: np.ndarray, dirt: Dirt) -> tuple[np.ndarray, Dirt]:
-    """(色のまだらを、近くの同じ明るさ・似た色の画素どうしで広くならした絵, 残った傷み)。まだらの無い絵は、そのまま"""
-    if dirt.blots <= 0:
+    """(色のまだらを、近くの同じ明るさ・似た色の画素どうしで広くならした絵, 残った傷み)。まだらの無い絵は、そのまま。2×2 px ずつ並んだ色は、つなぐ"""
+    if dirt.blots <= 0 and not dirt.paired:
         return pic, dirt
     Y, u = ycc(pic), 20.
+    if dirt.paired:
+        _unpair(Y)
+    if dirt.blots <= 0:
+        return rgb(Y), dirt
     seen = [soft(Y[..., 0], .6) * (u / ALIKE[0])] + [soft(Y[..., i], ALIKE[2]) * (u / ALIKE[1]) for i in (1, 2)]
     c = cv2.bilateralFilter(np.float32(np.dstack(seen)), 2 * ROUND + 1, u, ROUND / 2)[..., 1:] / (u / ALIKE[1])
     much = min(dirt.blots / 2.5, 1.)

@@ -49,6 +49,7 @@ MOST = 8.0
 NEEDS = 2400           # bytes a px of the original, at twice its size (split: 10.3 GB for five of 772×1205)
 NUMBER = re.compile(r"(.*?)(\d+)(\D*)$")      # 名前の、いちばん後ろの番号
 AFTER = 24             # コマ：連番の途中だけを作り直す時に、続きを見るために余分に読む数
+KEPT = {"name", "sha", "settings", "from", "size", "db", "deep", "made", "seconds", "same_as", "kept", "cut", "drawn", "frames"}      # 記録のうち、その絵だけの事
 
 
 class FolderError(ValueError):
@@ -258,85 +259,85 @@ def _make(src: str, dst: str, scale: float | None, height: int | None, how: dict
     rgba, info = PF.read(src)
     big, told = one(rgba, height / rgba.shape[0] if height else (scale or 2.0), **how)
     PF.write(dst, big, info)
+    return _said(rgba, big, info, dst, told, t0)
+
+
+def _said(rgba, big, info, dst, told: dict, t0: float) -> dict:
     return {"from": [rgba.shape[1], rgba.shape[0]], "size": [big.shape[1], big.shape[0]], **told, "db": closeness(rgba, big, told.get("way") == "色数のまま"),
             **({"deep": True} if info.deep else {}), "made": _sha(Path(dst)), "seconds": round(time.monotonic() - t0, 1)}
 
 
-def _row(place: Path, src: Path) -> tuple | None:
-    """どの連番の絵か：(フォルダ・番号を除いた名前・種類・大きさ, 番号)。番号の無い絵は None"""
+def _place_in_row(place: Path, src: Path) -> tuple | None:
+    """番号の付いた絵なら、(どの連番か, 番号)。同じフォルダ・同じ名前・同じ種類・同じ大きさの、番号だけが違う絵が、ひとつの連番"""
     found = NUMBER.match(place.stem)
     if not found:
         return None
     from PIL import Image
     try:
         with Image.open(src) as im:
-            size = im.size
+            return (place.parent.as_posix(), found[1], found[3], place.suffix.lower(), im.size), int(found[2])
     except (OSError, SyntaxError, ValueError):
-        size = None
-    return (place.parent.as_posix(), found[1], found[3], place.suffix.lower(), size), int(found[2])
+        return None
 
 
-def _follow(row: list, made: dict, scale: float | None, height: int | None, jobs: int | None, how: dict, good, bad) -> list:
-    """番号の続く絵 row（名前・元の絵・出力先・元の絵の sha）を、連番として直す。made にある絵は作り直さず、続きの手がかりにだけ使う。描けずに残った物を返す"""
+def _follow(row: list, made: dict, k: float, jobs: int | None, how: dict, good, bad, say) -> None:
+    """番号の続く絵 row（名前, 元の絵, 出力先, 元の絵の sha）を、連番としてまとめて直す（film）。made（できた絵の記録）にある絵は、作り直さずに、続きの手がかりにだけ使う。
+    直せなかった絵は残して返る（1 枚ずつの方に回る）"""
     from ..film import enlarge
     left = [i for i, q in enumerate(row) if q[0] not in made]
     while left:
-        last = next((i for i, j in zip(left, left[1:]) if j - i > AFTER), left[-1])                  # ここまでを、続けて作る
+        last = next((i for i, j in zip(left, left[1:]) if j - i > AFTER), left[-1])                  # ここまでを続けて作る。離れた所は、次の回に
         first = left[0]
-        if first:                                         # 同じカットの初めから見る（直し方と、止まっている所を、前に作った絵とそろえる）
-            began = made[row[first - 1][0]].get("cut")
-            first = next((i for i in range(first) if row[i][0] == began), first)
-        part, read, at, cut, was = row[first:last + 1 + AFTER], [], {}, (None, None), None
+        before = next((i for i in range(first - 1, -1, -1) if row[i][0] in made), None)
+        if before is not None:                            # 同じカットの初めから見る（直し方と、止まっている所を、前に作った絵とそろえる）
+            began = made[row[before][0]].get("cut")
+            first = next((i for i in range(before) if row[i][0] == began), before)
+        part, read, near = row[first:last + 1 + AFTER], [], {}
 
         def frames():
             for q in part:
                 try:
                     pic, info = PF.read(q[1])
-                except Exception as error:
+                except Exception as error:                # 1 枚の壊れた絵で、連番を止めない
                     if q[0] not in made:
                         bad(q[0], q[1], error)
                     continue
-                at[len(read)] = pic
-                read.append((q, info))
+                near[len(read)] = pic
+                read.append((*q, info))
                 yield pic
 
         def done(i):
-            name, _, dst, _ = read[i][0]
-            return (PF.read(dst)[0], made[name]) if name in made else None
-        k, t0 = None, time.monotonic()
+            name, _, dst, *_ = read[i]
+            return (PF.read(dst)[0], {n: v for n, v in made[name].items() if n not in KEPT}) if name in made else None
+        cut, same, t0 = (None, None), (None, None, None), time.monotonic()
         try:
-            from PIL import Image
-            with Image.open(part[0][1]) as im:
-                k = height / im.height if height else scale or 2.0
             with closing(enlarge(frames(), k, jobs=jobs, done=done, **how)) as film:
                 for i, (big, told) in enumerate(film):
-                    (name, src, dst, sha), info = read[i]
-                    pic = at.pop(i)
+                    name, src, dst, sha, info = read[i]
+                    pic = near.pop(i)
                     if told["cut"] != cut[0]:
-                        cut = told["cut"], name
+                        cut = told["cut"], name           # カットは、その初めの絵の名前で呼ぶ
                     if name not in made:
-                        if was and was[0] is big and was[1] == dst.suffix.lower() and was[2] == info:         # 前のコマと同じ絵
+                        if same[0] is big and same[1] == info:                   # 前のコマから、何も変わっていない
                             dst.parent.mkdir(parents=True, exist_ok=True)
-                            shutil.copyfile(was[3], dst)
+                            shutil.copyfile(same[2], dst)
                         else:
                             PF.write(dst, big, info)
-                        good(name, sha, {"from": [pic.shape[1], pic.shape[0]], "size": [big.shape[1], big.shape[0]], **told, "cut": cut[1],
-                                         "db": closeness(pic, big, told.get("way") == "色数のまま"), **({"deep": True} if info.deep else {}), "made": _sha(dst),
-                                         "seconds": round(time.monotonic() - t0, 1)})
-                        was, t0 = (big, dst.suffix.lower(), info, dst), time.monotonic()
+                        good(name, {"sha": sha, **_said(pic, big, info, dst, {**told, "cut": cut[1]}, t0)})
+                        same, t0 = (big, info, dst), time.monotonic()
                     if name == row[last][0]:
                         break
-        except Exception:                                 # 連番としては直せなかった：1 枚ずつに回す（何がいけなかったかは、その時に名前と一緒に出る）
-            return [q for q in row if q[0] not in made and not bad.said(q[0])]
+        except FolderError:
+            return                                        # 設定がこの絵に合わない：1 枚ずつの方で、絵の名前と一緒に知らせる
+        except Exception as error:
+            say(f"  連番としては直せませんでした（{str(error) or type(error).__name__}）。残りは 1 枚ずつ直します")
+            return
         left = [i for i in left if i > last]
-    return []
 
 
 def at_once(jobs: int | None, files) -> int:
     """How many pictures at the same time: half the processors, and no more than the memory free now holds."""
     if jobs is not None:
-        if jobs < 1:
-            raise FolderError("--jobs は 1 以上です")
         return min(jobs, max(1, len(files)))
     from PIL import Image
     most = 1
@@ -362,7 +363,7 @@ def run(*args, **kwargs) -> dict:
 
 
 def _run(items, out, scale: float | None = 2.0, height: int | None = None, method: str = "auto", style: str = "cel", denoise: float | None = None,
-        fill: bool = False, flat: str = "自動", kind: str | None = None, again: bool = False, unblur: bool = False, thick: float = 0.0, ink: float = 1.0, repair: str = "自動", jobs: int | None = 1, cache: str = "", say=print, tell=None) -> dict:
+        fill: bool = False, flat: str = "自動", kind: str | None = None, again: bool = False, unblur: bool = False, thick: float = 0.0, ink: float = 1.0, repair: str = "自動", jobs: int | None = 1, cache: str = "", say=print, tell=None, single: bool = False) -> dict:
     out = Path(out)
     todo = pictures(items)
     for item in map(Path, items):
@@ -372,19 +373,24 @@ def _run(items, out, scale: float | None = 2.0, height: int | None = None, metho
         raise FolderError("出力先が元の絵と同じです。別のフォルダにしてください")
     if method not in METHODS:
         raise FolderError(f"--method は {'・'.join(METHODS)} です")
+    if jobs is not None and jobs < 1:
+        raise FolderError("--jobs は 1 以上です")
     out.mkdir(parents=True, exist_ok=True)
     try:
         before = json.loads((out / RECORD).read_text(encoding="utf-8"))["pictures"]
     except (OSError, ValueError, KeyError):
         before = {}
     settings = dict(version=VERSION, scale=None if height else scale, height=height, method=method, style=style, denoise=denoise, fill=fill, flat=flat, unblur=unblur,
-                    thick=thick, ink=ink, repair=repair)
+                    thick=thick, ink=ink, repair=repair, single=single)
     record = {"settings": settings, "pictures": dict(before)}
-    rows, failed, taken, first, twins, jobs_of = {}, [], {}, {}, [], []
+    rows, failed, taken, first, twins, jobs_of, follow, gone = {}, [], {}, {}, [], [], {}, set()
     start, total = time.monotonic(), len(todo)
     how = dict(method=method, style=style, denoise=denoise, fill=fill, flat=flat, unblur=unblur, thick=thick, ink=ink, repair=repair)
 
     def bad(name, src, error):
+        if name in gone:
+            return
+        gone.add(name)
         failed.append({"name": src.name, "why": str(error) or type(error).__name__})
         record["pictures"].pop(name, None)
         say(f"  {len(rows) + len(failed)}/{total} {name}　できませんでした：{failed[-1]['why']}")
@@ -392,6 +398,7 @@ def _run(items, out, scale: float | None = 2.0, height: int | None = None, metho
             tell({"event": "picture", "ok": False, "name": name, "done": len(rows) + len(failed), "total": total, "why": failed[-1]["why"]})
 
     def good(name, row, **more):
+        row.setdefault("settings", settings)
         record["pictures"][name] = row
         rows[name] = {"name": name, **row, **more}
         if tell:
@@ -409,7 +416,10 @@ def _run(items, out, scale: float | None = 2.0, height: int | None = None, metho
             continue
         taken[name.lower()] = src.name
         sha, was = _sha(src), before.get(name)
-        same = (sha, dst.suffix.lower())
+        row = None if single else _place_in_row(place, src)
+        same = (sha, dst.suffix.lower(), row and row[0])                         # 同じ連番の中の、同じ絵は、一度だけ作る
+        if same not in first and row:
+            follow.setdefault(row[0], []).append((row[1], name, src, dst, sha))
         if not again and was and was.get("sha") == sha and was.get("settings") == settings and dst.is_file() and was.get("made") == _sha(dst):
             good(name, was, kept=True)
             first.setdefault(same, name)
@@ -418,12 +428,16 @@ def _run(items, out, scale: float | None = 2.0, height: int | None = None, metho
         else:
             first[same] = name
             jobs_of.append((name, src, dst, sha))
+    for (*_, size), row in follow.items():
+        if len(row) > 1:
+            _follow([q[1:] for q in sorted(row, key=lambda q: q[:2])], rows, height / size[1] if height else scale or 2.0, jobs, how, good, bad, say)
+    jobs_of = [q for q in jobs_of if q[0] not in rows and q[0] not in gone]
     if jobs_of:
         n = at_once(jobs, [src for _, src, _, _ in jobs_of])
         if n == 1:
             for name, src, dst, sha in jobs_of:
                 try:
-                    good(name, {"sha": sha, "settings": settings, **_make(str(src), str(dst), scale, height, how)})
+                    good(name, {"sha": sha, **_make(str(src), str(dst), scale, height, how)})
                 except Exception as error:                # one broken cel does not stop the night's run; it is named
                     bad(name, src, error)
         else:
@@ -433,7 +447,7 @@ def _run(items, out, scale: float | None = 2.0, height: int | None = None, metho
                 for done in as_completed(asked):
                     name, src, sha = asked[done]
                     try:
-                        good(name, {"sha": sha, "settings": settings, **done.result()})
+                        good(name, {"sha": sha, **done.result()})
                     except Exception as error:
                         bad(name, src, error)
     for name, src, dst, like in twins:
@@ -462,7 +476,7 @@ def run_cli(args) -> int:
         lines = {"say": lambda *_: None, "tell": tell}
     try:
         got = run(args.items, args.out, 1.0 if args.same_size else args.scale, args.height if not args.same_size else None, args.method, args.style,
-                  args.denoise, args.fill, args.flat, None if args.type == "元のまま" else args.type, args.again, args.unblur, args.thick, args.ink, args.repair, args.jobs, **lines)
+                  args.denoise, args.fill, args.flat, None if args.type == "元のまま" else args.type, args.again, args.unblur, args.thick, args.ink, args.repair, args.jobs, single=args.single, **lines)
     except (FolderError, PF.PicFileError) as error:
         if args.json:
             tell({"event": "end", "code": 2, "why": str(error)})
@@ -502,6 +516,7 @@ def arguments(p) -> None:
     p.add_argument("--type", choices=["元のまま", "png", "tga", "tif"], default="元のまま", help="書くファイルの種類（既定：元のまま）")
     p.add_argument("--thick", type=float, default=0.0, help="線を、拡大した大きさで何 px 太く（マイナスで細く）するか")
     p.add_argument("--ink", type=float, default=1.0, help="線の濃さ（1 がそのまま）")
+    p.add_argument("--single", action="store_true", help="番号の続く絵も、1 枚ずつ別々に直す（既定：連番とみて、直し方をカットごとにそろえ、止まっている所は同じ絵にして、ちらつきを防ぐ。別々の絵なら、付けなくても 1 枚ずつと同じになる）")
     p.add_argument("--jobs", type=int, help="同時に作る枚数（省くと、プロセッサの半分まで。大きい絵では少なくする）")
     p.add_argument("--json", action="store_true", help="進みと結果を 1 行ずつ JSON で出す（ほかのソフトから呼ぶ時）")
     p.add_argument("--again", action="store_true", help="前にできている絵も作り直す")
