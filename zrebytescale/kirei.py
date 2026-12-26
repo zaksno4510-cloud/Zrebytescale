@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 
 import cv2
 import numpy as np
@@ -29,6 +30,15 @@ LEAST = 48                               # px：元の小ささの、短い辺�
 KERNELS = (cv2.INTER_CUBIC, cv2.INTER_LINEAR, cv2.INTER_LANCZOS4, cv2.INTER_NEAREST)
 NEAR = .7                                # 16 倍から先は線が何画素もあるので、頼まれた大きさの 7 割まで描けば、残りは引き伸ばすだけで足りる
 ENDS = (.003, .997)                      # この絵のいちばん濃いインク・いちばん明るい所と見なす、明るさの順位
+
+
+@dataclass
+class Way:
+    """描く前に決めること。連番では、カットで一度だけ決めて、どのコマにも同じ物を使う（film）"""
+    dirt: Dirt                           # 絵から読んだ傷み
+    stretched: float = 1.                # 引き伸ばされた倍率
+    cel: bool | None = None              # 線画・セル塗り・字の絵か（None：絵から決める）
+    ends: tuple | None = None            # この絵の、いちばん濃いインク・いちばん明るい所の明るさ（None：絵から読む）
 
 
 def _resize(a, size, how):
@@ -102,10 +112,10 @@ def _piece(a, t, b, l, r, k=1, edge=EDGE):                       # noqa: E741
     return np.array(a[fold(np.arange(y0, y1), h)[:, None], fold(np.arange(x0, x1), w)], np.float32)
 
 
-def _paint(f, dirt, need, threads, text, told):
+def _paint(f, dirt, need, threads, text, told, cel=None, ends=None):
     """RGB（float）→ need 倍以上の細かさの、描き上げた絵（uint8）と、その倍率"""
     h, w = f.shape[:2]
-    again = flat_share(f @ LUMA) > sum(CEL) / 2                  # 線画・セル塗り・字の絵
+    again = is_cel(f) if cel is None else cel                    # 線画・セル塗り・字の絵
     f, dirt = even(f, dirt)
     e, two = EDGE, np.empty((2 * h, 2 * w, 3), np.float16)       # 途中の絵は、半分の細かさの小数で持つ（0〜255 で .1 ほどの差。4K の絵でメモリが半分になる）
 
@@ -122,7 +132,7 @@ def _paint(f, dirt, need, threads, text, told):
             X = solve(_piece(f, *at), dirt, start=None if start is None else _piece(start, *at, k=2), **how)
             two[2 * t:2 * b, 2 * l:2 * r] = X[2 * e:-2 * e, 2 * e:-2 * e]
         _each(one, h, w, threads)
-        return [float(q) for q in np.quantile(np.float32(two[::2, ::2]) @ LUMA, ENDS)]
+        return ends or [float(q) for q in np.quantile(np.float32(two[::2, ::2]) @ LUMA, ENDS)]
     if again:
         ink, glow = pull(turns=2)
         first = np.empty_like(two)
@@ -135,6 +145,7 @@ def _paint(f, dirt, need, threads, text, told):
         del first
     else:
         ink, glow = pull()
+    told["ends"] = ink, glow
     K = 2 if need <= 1.001 else 4
     plan = lettering.find(two, dirt.blur, dirt.noise) if text and dirt.blots < SPOTTED else None           # 色やざらつきで汚れた絵では、字の形を決めつけない
     if plan is not None:
@@ -196,39 +207,54 @@ def _edge(big, a):
     return np.uint8(np.where(near(cv2.dilate(a, k[:3, :3]) == 0) & (out < 11), 0, out))
 
 
-def enlarge(rgba: np.ndarray, size: tuple[int, int], teach: np.ndarray | None = None, text: bool = True, dirt: Dirt | None = None, threads: int | None = None) -> tuple[np.ndarray, dict]:
-    """(size の RGBA, 決めたこと)。teach：傷みを読むのに使う、切り抜く前の絵（無ければ rgba 自身）"""
-    whole = rgba if teach is None else teach
+def _seen(p):
+    """傷みを読む絵：透明な所は、灰色に重ねる"""
+    a = np.float32(p[..., 3:]) / 255 if p.shape[2] == 4 else 1.
+    return np.float32(p[..., :3]) * a + 128 * (1 - a)
+
+
+def is_cel(rgba) -> bool:
+    """線画・セル塗り・字の絵か"""
+    rgb = _fill(rgba[..., :3], rgba[..., 3]) if rgba.shape[2] == 4 else rgba
+    return bool(flat_share(np.float32(rgb) @ LUMA) > sum(CEL) / 2)
+
+
+def decide(rgba: np.ndarray, stretched: float | None = None) -> Way:
+    """絵を読んで、描き方を決める。stretched：引き伸ばされた倍率が、もう分かっている時"""
+    f = _seen(rgba)
+    m = stretch_of(f) if stretched is None else stretched
+    f = _resize(f, (max(1, round(f.shape[1] / m)), max(1, round(f.shape[0] / m))), cv2.INTER_AREA) if m > 1 else f
+    dirt = read(f)
+    if m > 1:
+        dirt.noise = min(dirt.noise, 2.)                                         # 縮めた絵の細かさを、雑音と読み違えないように
+    return Way(dirt, m)
+
+
+def enlarge(rgba: np.ndarray, size: tuple[int, int], teach: np.ndarray | None = None, text: bool = True, way: Way | None = None, threads: int | None = None) -> tuple[np.ndarray, dict]:
+    """(size の RGBA, 決めたこと)。teach：傷みを読むのに使う、切り抜く前の絵（無ければ rgba 自身）。way：もう決めてある描き方（連番）"""
+    way = way or decide(rgba if teach is None else teach)
     h, w = rgba.shape[:2]
     clear = rgba.shape[2] == 4 and not (rgba[..., 3] == 255).all()
-    told: dict = {}
-
-    def seen(p):                                                                 # 傷みを読む絵：透明な所は、灰色に重ねる
-        a = np.float32(p[..., 3:]) / 255 if p.shape[2] == 4 else 1.
-        return np.float32(p[..., :3]) * a + 128 * (1 - a)
-    m = stretch_of(seen(whole))
+    m, dirt, told = way.stretched, way.dirt, {}
     small = (max(1, round(w / m)), max(1, round(h / m)))
     if m > 1:
         told["stretched"] = round(m, 2)
 
     def less(a):
         return _resize(a, small, cv2.INTER_AREA) if m > 1 else np.float32(a)
-    if dirt is None:
-        dirt = read(less(seen(whole)) if teach is None else _resize(seen(whole), (whole.shape[1] / m, whole.shape[0] / m), cv2.INTER_AREA) if m > 1 else seen(whole))
-        if m > 1:
-            dirt.noise = min(dirt.noise, 2.)                                     # 縮めた絵の細かさを、雑音と読み違えないように
     told.update(dirt.dict())
     need = size[0] / small[0]
 
-    def make(f):
-        X, K = _paint(f, dirt, need, threads, text, told)
+    def make(f, cel=None, ends=None):
+        X, K = _paint(f, dirt, need, threads, text, told, cel, ends)
         while K < need * (.999 if K < 16 else NEAR):
             X, K = _more(X, threads), K * 2
         return X if X.shape[1::-1] == tuple(size) else cv2.resize(X, tuple(size), interpolation=cv2.INTER_AREA if K >= need else cv2.INTER_CUBIC)
     rgb = _fill(rgba[..., :3], rgba[..., 3]) if clear else rgba[..., :3]
-    out = make(less(rgb))
+    out = make(less(rgb), way.cel, way.ends)
+    ends = told.pop("ends")
     if clear:
         a = _edge(make(less(np.repeat(rgba[..., 3:], 3, 2)))[..., 1], rgba[..., 3])
     else:
         a = np.full(out.shape[:2], 255, np.uint8)
-    return np.dstack([out, a]), told
+    return np.dstack([out, a]), {**told, "ends": tuple(round(q, 1) for q in ends)}

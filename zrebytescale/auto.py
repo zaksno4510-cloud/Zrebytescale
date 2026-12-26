@@ -13,6 +13,7 @@ JPEG のます目の跡がある絵では、差し戻すと汚れまで戻るの
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 
 import cv2
 import numpy as np
@@ -33,6 +34,14 @@ WHOLE = 5_000_000    # px：仕上がりがこれより大きい描き直しは�
 PIECE, LAP = 320, 48 # 入力の px：升の大きさと、となりの升と重ねて、なめらかに混ぜる幅
 NEED = 2400          # バイト：升の 1 px を描き直すのに使うメモリ。空きメモリに入る数だけ、同時に進める
 BAND = 256           # px：混ぜる材料は、この高さの帯ごとに作る（絵全体の写しを、いくつも作らない）
+
+
+@dataclass
+class Way:
+    """描く前に決めること。連番では、カットで一度だけ決めて、どのコマにも同じ物を使う（film）"""
+    mix: np.ndarray                      # 材料（_parts）の混ぜ方
+    noise: float                         # 雑音（0〜255）
+    told: dict                           # 決めたこと（jpeg：ます目の跡がある　tried：試せた　redraw・miss）
 
 
 def _blur(a, s):
@@ -195,19 +204,15 @@ def _lay(under, over_, v):
         under[soft] = np.uint8(np.rint(under[soft] * (1 - q) + over_[soft] * q))
 
 
-def enlarge(rgba: np.ndarray, size: tuple[int, int], style: str = "cel", teach: np.ndarray | None = None) -> tuple[np.ndarray, dict]:
-    """(size に拡大した RGBA, 決めたこと)。teach：混ぜ方を決めるのに使う、切り抜く前の絵（RGBA。無ければ rgba 自身）
-    redraw：描き直しの混ぜ具合（0：補間だけ　1：描き直しだけ）　miss：試しの外れ（0〜255）"""
-    from .draw.enlarge_set import over, shrink, split_picture
-    whole = rgba if teach is None else teach
-    clear = _over(rgba)[1] or _over(whole)[1]
+def _four(a, clear):
+    """計算する絵。clear：同じカット・同じ絵のどこかに、透明な所がある"""
+    out, has = _over(a)
+    return out if has or not clear else np.dstack([out, np.full(a.shape[:2], 255, np.float32)])
 
-    def lay(a):
-        return _over(a)[0] if not clear or _over(a)[1] else np.dstack([np.float32(a[..., :3]), np.full(a.shape[:2], 255, np.float32)])
-    pic, master = lay(rgba), lay(whole)
-    h, w = pic.shape[:2]
-    k = size[0] / w
-    far = k > FAR + 1e-6
+
+def _drawer(clear, style):
+    """描き直し（split）：(計算する絵, 大きさ) → 計算する絵"""
+    from .draw.enlarge_set import over, shrink, split_picture
 
     def draw(p, to):
         f, p = over(to), _back(p, clear)
@@ -215,11 +220,28 @@ def enlarge(rgba: np.ndarray, size: tuple[int, int], style: str = "cel", teach: 
             big = in_pieces(p, max(2, int(round(to[0] / p.shape[1] * f))), lambda q, s: split_picture(q, s, style))
         else:
             big = split_picture(p, (int(round(to[0] * f)), int(round(to[1] * f))), style)
-        return lay(shrink(big, to))
+        return _four(shrink(big, to), clear)
+    return draw
 
-    noise, plain = noise_of(master), blocks_of(whole) > BLOCKS
-    g, how = _learn(master, FAR if far else k, draw, noise, plain, far)
-    how = {"noise": round(noise, 2), "jpeg": plain, **how}
+
+def decide(rgba: np.ndarray, k: float, style: str = "cel") -> Way:
+    """絵を縮めて試し、k 倍にする時の混ぜ方を決める"""
+    far, (pic, clear) = k > FAR + 1e-6, _over(rgba)
+    noise, plain = noise_of(pic), blocks_of(rgba) > BLOCKS
+    g, how = _learn(pic, FAR if far else k, _drawer(clear, style), noise, plain, far)
+    return Way(g, noise, {"noise": round(noise, 2), "jpeg": plain, **how})
+
+
+def enlarge(rgba: np.ndarray, size: tuple[int, int], style: str = "cel", teach: np.ndarray | None = None, way: Way | None = None) -> tuple[np.ndarray, dict]:
+    """(size に拡大した RGBA, 決めたこと)。teach：混ぜ方を決めるのに使う、切り抜く前の絵（RGBA。無ければ rgba 自身）。way：もう決めてある混ぜ方（連番）
+    redraw：描き直しの混ぜ具合（0：補間だけ　1：描き直しだけ）　miss：試しの外れ（0〜255）"""
+    k = size[0] / rgba.shape[1]
+    way = way or decide(rgba if teach is None else teach, k, style)
+    pic, clear = _over(rgba)
+    draw = _drawer(clear, style)
+    h, w = pic.shape[:2]
+    far = k > FAR + 1e-6
+    g, noise, how, plain = way.mix, way.noise, way.told, way.told["jpeg"]
     if not far:
         X = _mix(pic, size, g, draw, noise, plain, False)
         return _back(X if plain or not how["tried"] else settle(X, pic, 8, noise), clear), how

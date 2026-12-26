@@ -6,6 +6,7 @@
         --unblur       ぼけを測って戻す    --denoise 4    ノイズをならす     --fill    線ぎわの塗り漏れ・はみ出しを塗る
         --flat 自動|する|しない   色数の決まった絵（二値の線・セル）は、その色だけで拡大する
         --type 元のまま|png|tga|tif     --again（済みの絵も作り直す）     --json（進みを 1 行ずつ JSON で出す。ほかのソフトから呼ぶ時）
+        --single       番号の続く絵も、1 枚ずつ別々に直す（既定は、連番としてまとめて直して、ちらつきを防ぐ）
 
 The user, 2026-12-20: 「制作現場に組み込めるように　アップスケーラーと中割ソフト　を仕上がったものから独立しようと思う」「（アップスケーラーは）
 直すも含めてね」. What a studio hands over is a folder of numbered cels, and it wants the same folder back: the same names, the same kind of
@@ -13,6 +14,7 @@ file, dpi and colours, nothing missing. So:
   names     every picture keeps its name and its place in the folder; the originals are never written to
   again     a picture already made from the same original with the same settings is not made again: stopped, it goes on from there
   held      two frames that are the same picture are the same enlarged picture (止め絵 does not shimmer)
+  row       pictures whose numbers follow each other are frames of one film: mended together, so that what stands still does not shimmer (film.py)
   failed    one that cannot be read does not stop the rest: it is named at the end, and the run says it is not whole
   look      the result made small again is set against the original; the ones that moved most are named for a person to look at
 """
@@ -21,10 +23,13 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import tempfile
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from contextlib import closing
+from dataclasses import dataclass, field, replace
 from multiprocessing import get_context
 from pathlib import Path
 
@@ -35,13 +40,15 @@ from ..room import free as _free
 from . import picfile as PF
 
 RECORD = "_拡大の記録.json"
-VERSION = 4               # 4: kirei tells coloured detail from blots; 3: auto and the diagnosis; 2: a veil keeps its thinness (drawing.outline_up); what an older one made is made again
+VERSION = 5               # 5: numbered pictures are frames of one film; 4: kirei tells coloured detail from blots; 3: auto and the diagnosis; 2: a veil keeps its thinness (drawing.outline_up); what an older one made is made again
 METHODS = ("auto", "kirei", "split", "mend", "layers", "drawn")
 LOOK = 30.0            # dB against the original, made small again: below it a person looks
 LOOKS = {"kirei": 20.0}      # きれいは、ぼけた絵ほど大きく変えるのが仕事なので、よほどの時だけ
 STEP = 0.7             # px of the original
 MOST = 8.0
 NEEDS = 2400           # bytes a px of the original, at twice its size (split: 10.3 GB for five of 772×1205)
+NUMBER = re.compile(r"(.*?)(\d+)(\D*)$")      # 名前の、いちばん後ろの番号
+AFTER = 24             # コマ：連番の途中だけを作り直す時に、続きを見るために余分に読む数
 
 
 class FolderError(ValueError):
@@ -70,34 +77,95 @@ def pictures(items) -> list[tuple[Path, Path]]:
     return out
 
 
-def repaired(pic: np.ndarray, denoise: float | None = None, unblur: bool = False, repair: str = "自動") -> tuple[np.ndarray, dict]:
-    """(雑音をならし、ぼけを戻した絵, したこと)。repair 自動：測って、傷んでいる時だけ"""
+@dataclass
+class Way:
+    """描く前に決めること。連番では、カットで一度だけ決めて、どのコマにも同じ物を使う（film）"""
+    few: bool = False                    # 色数の決まった絵
+    colours: np.ndarray | None = None    # その色
+    denoise: float | None = None         # ならす雑音の強さ
+    unblur: float | None = 0.            # 戻すぼけ（px。None：描く時に、その絵から測る）
+    told: dict = field(default_factory=dict)
+    more: object = None                  # auto・kirei が決めたこと（それぞれの Way）
+
+    @property
+    def stretched(self) -> float:
+        return getattr(self.more, "stretched", 1.)
+
+    def like(self, told: dict) -> "Way":
+        """told：同じカットの、絵ぜんたいを描いた時に決まったこと。一部だけを描く時も、同じにする"""
+        return replace(self, more=replace(self.more, ends=told["ends"])) if "ends" in told else self
+
+
+def _harm(pics: list, denoise: float | None, unblur: bool, repair: str) -> Way:
+    """直し方。repair 自動：測って、傷んでいる時だけ直す。pics：1 枚の絵か、同じカットの何コマか"""
     told: dict = {}
     if repair == "自動":                                    # 傷んでいる所だけを直す。傷んでいない絵には、何もしない
-        from ..diagnose import GRAIN, look
-        seen = look(pic)
+        from ..diagnose import GRAIN, Told, look
+        seen = [look(p) for p in pics]
+        mid = lambda name, at=.5: float(np.quantile([getattr(s, name) for s in seen], at))      # noqa: E731
+        seen = Told(mid("noise"), mid("blur"), mid("sharp", .25), mid("blocks"))                # いちばん鋭いコマに合わせる（ピントの外れたコマに引かれて、鋭い絵を直さない）
         told["seen"] = seen.dict()
         unblur = unblur or seen.blurred
         denoise = denoise or (min(seen.noise, 8.) if seen.noise > GRAIN else None)
-    if denoise:
-        from .denoise import denoise_frame
-        pic = np.dstack([denoise_frame(np.ascontiguousarray(pic[..., :3]), denoise)[0], pic[..., 3]])
-        told["denoise"] = denoise
-    if unblur:
+    if not unblur:
+        return Way(denoise=denoise, told=told)
+    if len(pics) == 1:
+        return Way(denoise=denoise, unblur=None, told=told)
+    from .unblur import CLEAN, blur_of
+    blur = float(np.median([blur_of(_calm(p, denoise)) for p in pics]))
+    return Way(denoise=denoise, unblur=blur if blur >= CLEAN else 0., told=told)
+
+
+def _calm(pic: np.ndarray, denoise: float | None) -> np.ndarray:
+    if not denoise:
+        return pic
+    from .denoise import denoise_frame
+    return np.dstack([denoise_frame(np.ascontiguousarray(pic[..., :3]), denoise)[0], pic[..., 3]])
+
+
+def repaired(pic: np.ndarray, denoise: float | None = None, unblur: bool = False, repair: str = "自動", way: Way | None = None) -> tuple[np.ndarray, dict]:
+    """(雑音をならし、ぼけを戻した絵, したこと)。way：もう決めてある直し方"""
+    way = way or _harm([pic], denoise, unblur, repair)
+    told = dict(way.told)
+    if way.denoise:
+        pic = _calm(pic, way.denoise)
+        told["denoise"] = way.denoise
+    if way.unblur is None or way.unblur > 0:
         from .unblur import undo
-        pic, told["unblur"] = undo(pic)
+        pic, told["unblur"] = undo(pic, way.unblur)
     return pic, told
 
 
+def decide(pics: list[np.ndarray], k: float, method: str = "auto", style: str = "cel", denoise: float | None = None, flat: str = "自動", unblur: bool = False,
+           thick: float = 0.0, ink: float = 1.0, repair: str = "自動") -> Way:
+    """同じカットの何コマか pics（RGBA）から、直し方をひとつ決める"""
+    if flat != "しない" and all((PF.hard(p) if flat == "自動" else colours_of(p)) is not None for p in pics):
+        return Way(few=True)
+    if method == "kirei":
+        from .. import kirei as K
+        from ..clear import Dirt
+        ways = [K.decide(p) for p in pics]
+        most = [w.stretched for w in ways]
+        m = max(sorted(set(most)), key=most.count)                               # 引き伸ばされた倍率は、いちばん多い読みに
+        dirt = [(w if w.stretched == m else K.decide(p, m)).dirt for w, p in zip(ways, pics)]
+        mid = {n: float(np.quantile([getattr(d, n) for d in dirt], .25 if n == "blur" else .5)) for n in Dirt.__dataclass_fields__}
+        return Way(more=K.Way(Dirt(**mid), m, sorted(K.is_cel(p) for p in pics)[len(pics) // 2]))
+    way = _harm(pics, denoise, unblur, repair)
+    if method == "auto" and k > 1 and not thick and ink == 1:
+        from .. import auto
+        way.more = auto.decide(repaired(pics[0], way=way)[0], k, style)
+    return way
+
+
 def one(rgba: np.ndarray, k: float, method: str = "auto", style: str = "cel", denoise: float | None = None, fill: bool = False,
-        flat: str = "自動", unblur: bool = False, thick: float = 0.0, ink: float = 1.0, repair: str = "自動") -> tuple[np.ndarray, dict]:
-    """(the picture k times as large, what was done). k = 1: mended at its own size."""
+        flat: str = "自動", unblur: bool = False, thick: float = 0.0, ink: float = 1.0, repair: str = "自動", way: Way | None = None) -> tuple[np.ndarray, dict]:
+    """(the picture k times as large, what was done). k = 1: mended at its own size. way：もう決めてある直し方（連番）"""
     from . import hardup as HU
     if not 1 <= k <= MOST:
         raise FolderError(f"倍率は 1〜{MOST:g} です（1 は大きさを変えずに直すだけ）")
     told: dict = {}
     pic = np.ascontiguousarray(rgba)
-    colours = None if flat == "しない" else PF.hard(pic) if flat == "自動" else _colours(pic)
+    colours = (way.colours if way else None) if way or flat == "しない" else PF.hard(pic) if flat == "自動" else colours_of(pic)
     if fill:
         from .fill import fix
         pic, rep = fix(pic)
@@ -105,15 +173,15 @@ def one(rgba: np.ndarray, k: float, method: str = "auto", style: str = "cel", de
     size = (int(round(pic.shape[1] * k)), int(round(pic.shape[0] * k)))
     if colours is not None:
         if fill:                                          # the fill's own colour is one of the picture's
-            pic = _snap(pic, colours)
+            pic = snap(pic, colours)
         return (HU.enlarge(pic, size, colours) if k > 1 else pic), {**told, "way": "色数のまま", "colours": len(colours)}
     if method == "kirei":                                 # アニメ絵を、描き上げたようにきれいに。傷みは自分で読んで直す
         if denoise or unblur or thick or ink != 1:
             raise FolderError("--method kirei は、ぼけ・雑音・線の太さを自分で決めます。--unblur・--denoise・--thick・--ink は付けずに使ってください")
         from ..kirei import enlarge
-        out, how = enlarge(pic, size)
+        out, how = enlarge(pic, size, way=way.more if way else None)
         return out, {**told, "way": "kirei", **how}
-    pic, did = repaired(pic, denoise, unblur, repair)
+    pic, did = repaired(pic, denoise, unblur, repair, way)
     told.update(did)
     if k == 1 and method in ("auto", "split", "layers"):
         if not (denoise or fill or unblur or repair == "自動"):
@@ -124,20 +192,20 @@ def one(rgba: np.ndarray, k: float, method: str = "auto", style: str = "cel", de
             method = "split"
         else:
             from ..auto import enlarge
-            out, how = enlarge(pic, size, style)
+            out, how = enlarge(pic, size, style, way=way.more if way else None)
             return out, {**told, "way": "auto", **how}
     from .enlarge_set import picture
     return picture(pic, k, method, style, thick, ink), {**told, "way": method}
 
 
-def _colours(pic: np.ndarray) -> np.ndarray:
+def colours_of(pic: np.ndarray) -> np.ndarray:
     found = np.unique(pic.reshape(-1, 4), axis=0)
     if len(found) > 256:
         raise FolderError(f"この絵は {len(found)} 色あります。--flat する は、色数の決まった絵（256 色まで）に使います")
     return found
 
 
-def _snap(pic: np.ndarray, colours: np.ndarray) -> np.ndarray:
+def snap(pic: np.ndarray, colours: np.ndarray) -> np.ndarray:
     far = np.abs(pic[:, :, None].astype(np.int16) - colours[None, None].astype(np.int16)).sum(-1) if pic.size * len(colours) < 4e8 else None
     if far is None:
         out = pic.copy()
@@ -192,6 +260,76 @@ def _make(src: str, dst: str, scale: float | None, height: int | None, how: dict
     PF.write(dst, big, info)
     return {"from": [rgba.shape[1], rgba.shape[0]], "size": [big.shape[1], big.shape[0]], **told, "db": closeness(rgba, big, told.get("way") == "色数のまま"),
             **({"deep": True} if info.deep else {}), "made": _sha(Path(dst)), "seconds": round(time.monotonic() - t0, 1)}
+
+
+def _row(place: Path, src: Path) -> tuple | None:
+    """どの連番の絵か：(フォルダ・番号を除いた名前・種類・大きさ, 番号)。番号の無い絵は None"""
+    found = NUMBER.match(place.stem)
+    if not found:
+        return None
+    from PIL import Image
+    try:
+        with Image.open(src) as im:
+            size = im.size
+    except (OSError, SyntaxError, ValueError):
+        size = None
+    return (place.parent.as_posix(), found[1], found[3], place.suffix.lower(), size), int(found[2])
+
+
+def _follow(row: list, made: dict, scale: float | None, height: int | None, jobs: int | None, how: dict, good, bad) -> list:
+    """番号の続く絵 row（名前・元の絵・出力先・元の絵の sha）を、連番として直す。made にある絵は作り直さず、続きの手がかりにだけ使う。描けずに残った物を返す"""
+    from ..film import enlarge
+    left = [i for i, q in enumerate(row) if q[0] not in made]
+    while left:
+        last = next((i for i, j in zip(left, left[1:]) if j - i > AFTER), left[-1])                  # ここまでを、続けて作る
+        first = left[0]
+        if first:                                         # 同じカットの初めから見る（直し方と、止まっている所を、前に作った絵とそろえる）
+            began = made[row[first - 1][0]].get("cut")
+            first = next((i for i in range(first) if row[i][0] == began), first)
+        part, read, at, cut, was = row[first:last + 1 + AFTER], [], {}, (None, None), None
+
+        def frames():
+            for q in part:
+                try:
+                    pic, info = PF.read(q[1])
+                except Exception as error:
+                    if q[0] not in made:
+                        bad(q[0], q[1], error)
+                    continue
+                at[len(read)] = pic
+                read.append((q, info))
+                yield pic
+
+        def done(i):
+            name, _, dst, _ = read[i][0]
+            return (PF.read(dst)[0], made[name]) if name in made else None
+        k, t0 = None, time.monotonic()
+        try:
+            from PIL import Image
+            with Image.open(part[0][1]) as im:
+                k = height / im.height if height else scale or 2.0
+            with closing(enlarge(frames(), k, jobs=jobs, done=done, **how)) as film:
+                for i, (big, told) in enumerate(film):
+                    (name, src, dst, sha), info = read[i]
+                    pic = at.pop(i)
+                    if told["cut"] != cut[0]:
+                        cut = told["cut"], name
+                    if name not in made:
+                        if was and was[0] is big and was[1] == dst.suffix.lower() and was[2] == info:         # 前のコマと同じ絵
+                            dst.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.copyfile(was[3], dst)
+                        else:
+                            PF.write(dst, big, info)
+                        good(name, sha, {"from": [pic.shape[1], pic.shape[0]], "size": [big.shape[1], big.shape[0]], **told, "cut": cut[1],
+                                         "db": closeness(pic, big, told.get("way") == "色数のまま"), **({"deep": True} if info.deep else {}), "made": _sha(dst),
+                                         "seconds": round(time.monotonic() - t0, 1)})
+                        was, t0 = (big, dst.suffix.lower(), info, dst), time.monotonic()
+                    if name == row[last][0]:
+                        break
+        except Exception:                                 # 連番としては直せなかった：1 枚ずつに回す（何がいけなかったかは、その時に名前と一緒に出る）
+            return [q for q in row if q[0] not in made and not bad.said(q[0])]
+        left = [i for i in left if i > last]
+    return []
 
 
 def at_once(jobs: int | None, files) -> int:
