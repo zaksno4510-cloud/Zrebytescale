@@ -183,14 +183,11 @@ def missed(X, pic, dirt):
     return np.float32(pic) - shrink(small(X, X.shape[1] // pic.shape[1] // 2), dirt.blur, dirt.over)
 
 
-def stand(X, pic, dirt, rounds=(2, 2), much=.7):
-    """ぼけを解いた絵 X の、境を立て切った物。ぼかして縮めると入力に戻るように、外れを足しては立て直す。rounds：立てる回数（初め, 足した後…）"""
+def stand(X, pic, dirt, rounds=2, much=.7):
+    """ぼけを解いた絵 X の、境を立て切った物。いちど立てて、ぼかして縮めた時の入力との外れを足してから、もういちど立てる"""
     s = X.shape[1] / pic.shape[1]
-    H, add = crisp(X, s, rounds[0]), 0
-    for n in rounds[1:]:
-        add = add + much * cv2.resize(missed(H, pic, dirt), X.shape[1::-1], interpolation=cv2.INTER_CUBIC)
-        H = np.clip(crisp(np.float32(X + add), s, n), 0, 255)
-    return H
+    off = cv2.resize(missed(crisp(X, s, rounds), pic, dirt), X.shape[1::-1], interpolation=cv2.INTER_CUBIC)
+    return np.clip(crisp(np.float32(X + much * off), s, rounds), 0, 255)
 
 
 def fit(X, pic, blur, noise=0., bleed=None, over=0., b=.8):

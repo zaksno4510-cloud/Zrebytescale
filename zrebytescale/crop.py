@@ -3,6 +3,7 @@
     zrebytescale crop 背景.png -o 切り抜き.png --box 640,360,200,150 --scale 4        左,上,幅,高さ（px）
     zrebytescale crop 背景.png -o 切り抜き.png --box 40%,30%,12%,16% --width 1600     割合でもよい
     zrebytescale crop 絵.png -o 切り抜き.png --box … --method kirei                    アニメ絵を、描き上げたようにきれいに
+    zrebytescale crop 絵.png -o 切り抜き.png --box … --method kukkiri                  さらに、線を 1 本ずつ引き直して、くっきりと
     zrebytescale crop 写真.png -o 切り抜き.png --box 640,360,6,6 --width 2048          数ピクセルの所へ、何百倍でも近づく
 
 先に切り抜いてから渡すより良い：混ぜ方も傷みも、まわりの絵から決められ、切り口のふちも、外側の続きを見て描ける。
@@ -15,12 +16,12 @@ import cv2
 import numpy as np
 
 from .draw import picfile as PF
-from .draw.enlargefolder import FolderError, one, repaired
+from .draw.enlargefolder import BOKEH, REDRAWN, FolderError, one, repaired
 from .kirei import NEAR, further
 
 AROUND = 800         # px：混ぜ方と傷みを決めるのに見る、切り抜きのまわりの広さ
 MARGIN = 16          # px：切り口の外側に付けて描き、後で落とす分
-METHODS = ("auto", "kirei")
+METHODS = ("auto", *REDRAWN)
 DRAWN = 8            # 倍：ここまでを一度に描く。その先は、見る所だけを残して 2 倍ずつ近づく（形は変わらず、輪郭だけがくっきりしていく）
 MOST = 8192.         # 倍：2 px が 16384 px になる倍率。仕上がりの大きさの上限の方が、先に効く
 LONGEST = 16384      # px：仕上がりの長い辺
@@ -70,8 +71,9 @@ def _closer(big: np.ndarray, at: tuple[int, int, int, int], k: float, few: bool)
     return big if big.shape[1::-1] == size else cv2.resize(big, size, interpolation=how)
 
 
-def crop(rgba: np.ndarray, box: tuple[int, int, int, int], k: float, repair: str = "自動", method: str = "auto") -> tuple[np.ndarray, dict]:
-    """(box を k 倍にした RGBA, 決めたこと)。method：auto（元に忠実に）か kirei（描き上げたようにきれいに）"""
+def crop(rgba: np.ndarray, box: tuple[int, int, int, int], k: float, repair: str = "自動", method: str = "auto", strength: float = 100., bokeh: str = "直す") -> tuple[np.ndarray, dict]:
+    """(box を k 倍にした RGBA, 決めたこと)。method：auto（元に忠実に）か kirei（描き上げたようにきれいに）か kukkiri（さらに、線を引き直して、くっきりと）。
+    strength・bokeh：kukkiri の、線を引き直す強さ（0〜100）と、最初からぼけている背景を直すか残すか"""
     from .auto import enlarge
     if not 1 <= k <= MOST:
         raise CropError(f"倍率は 1〜{MOST:g} です")
@@ -79,11 +81,15 @@ def crop(rgba: np.ndarray, box: tuple[int, int, int, int], k: float, repair: str
         raise CropError(f"仕上がりが大きすぎます（長い辺が {max(box[2:]) * k:.0f} px。{LONGEST} px までにしてください）")
     if method not in METHODS:
         raise CropError(f"--method は {'・'.join(METHODS)} です")
+    if not 0 <= strength <= 100 or bokeh not in BOKEH:
+        raise CropError(f"--strength は 0〜100、--bokeh は {'・'.join(BOKEH)} です")
+    if method != "kukkiri" and (strength != 100 or bokeh != "直す"):
+        raise CropError("--strength と --bokeh は、--method kukkiri と一緒に使います")
     x, y, w, h = box
     H, W = rgba.shape[:2]
     if k > DRAWN:
         far = (max(x - MARGIN, 0), max(y - MARGIN, 0), min(x + w + MARGIN, W), min(y + h + MARGIN, H))
-        big, told = crop(rgba, (far[0], far[1], far[2] - far[0], far[3] - far[1]), DRAWN, repair, method)
+        big, told = crop(rgba, (far[0], far[1], far[2] - far[0], far[3] - far[1]), DRAWN, repair, method, strength, bokeh)
         few = PF.hard(rgba[far[1]:far[3], far[0]:far[2]]) is not None
         return _closer(big, (x - far[0], y - far[1], w, h), k, few), told
     (l, r), (t, b) = _window(x, w, W, AROUND), _window(y, h, H, AROUND)
@@ -93,13 +99,19 @@ def crop(rgba: np.ndarray, box: tuple[int, int, int, int], k: float, repair: str
         x0, y0, x1, y1 = max(x - MARGIN, l), max(y - MARGIN, t), min(x + w + MARGIN, r), min(y + h + MARGIN, b)
         big, told = one(np.ascontiguousarray(rgba[y0:y1, x0:x1]), k, repair="しない")
     else:
-        near, told = (near, {}) if method == "kirei" else repaired(near, repair=repair)
+        near, told = (near, {}) if method in REDRAWN else repaired(near, repair=repair)
         x0, y0, x1, y1 = max(x - MARGIN, l), max(y - MARGIN, t), min(x + w + MARGIN, r), min(y + h + MARGIN, b)
         part = np.ascontiguousarray(near[y0 - t:y1 - t, x0 - l:x1 - l])
         if method == "kirei":
             from .kirei import enlarge as redraw
             big, told = redraw(part, (int(round((x1 - x0) * k)), int(round((y1 - y0) * k))), teach=near)
             told = {"way": "kirei", **told}
+        elif method == "kukkiri":
+            from . import kukkiri as KK
+            way = KK.Way(**vars(KK.KR.decide(near)), much=strength / 100, back=bokeh == "直す")
+            way = KK.within(KK.behind(near, way), x0 - l, y0 - t, x1 - l, y1 - t)
+            big, told = KK.enlarge(part, (int(round((x1 - x0) * k)), int(round((y1 - y0) * k))), way=way)
+            told = {"way": "kukkiri", **told}
         elif k == 1:
             big, told = part, {**told, "way": "直すだけ"}
         else:
@@ -116,7 +128,7 @@ def run_cli(a) -> int:
         rgba, info = PF.read(a.item)
         box = box_of(a.box, rgba.shape[1::-1])
         k = a.width / box[2] if a.width else a.scale
-        big, told = crop(rgba, box, k, a.repair, a.method)
+        big, told = crop(rgba, box, k, a.repair, a.method, a.strength, a.bokeh)
         a.out.parent.mkdir(parents=True, exist_ok=True)
         PF.write(a.out, big, info)
     except (CropError, FolderError, PF.PicFileError, OSError) as error:
@@ -136,5 +148,7 @@ def arguments(p) -> None:
     how = p.add_mutually_exclusive_group()
     how.add_argument("--scale", type=float, default=4., help="倍率（1〜8192、既定 4。仕上がりは、長い辺が 16384 px まで）")
     how.add_argument("--width", type=int, help="仕上がりの幅（px）。--scale の代わり")
-    p.add_argument("--repair", choices=("自動", "しない"), default="自動", help="自動（既定）：雑音・ぼけを測り、傷んでいる時だけ直す（--method kirei は、いつも自分で決める）")
-    p.add_argument("--method", choices=METHODS, default="auto", help="auto（既定）：元に忠実に。kirei：アニメ絵のぼけ・にじんだ色・小さな字を直し、線を細く濃く入れて、きれいにする")
+    p.add_argument("--repair", choices=("自動", "しない"), default="自動", help="自動（既定）：雑音・ぼけを測り、傷んでいる時だけ直す（--method kirei・kukkiri は、いつも自分で決める）")
+    p.add_argument("--method", choices=METHODS, default="auto", help="auto（既定）：元に忠実に。kirei：アニメ絵のぼけ・にじんだ色・小さな字を直し、線を細く濃く入れて、きれいにする。kukkiri：さらに、線を 1 本ずつ引き直し、最初からぼけている背景も直して、くっきりさせる")
+    p.add_argument("--strength", type=float, default=100., help="--method kukkiri の、線を引き直す強さ（0〜100、既定 100。0 は kirei の線のまま）")
+    p.add_argument("--bokeh", choices=BOKEH, default="直す", help="--method kukkiri の、最初からぼけている背景の扱い。直す（既定）か、残す（わざとぼかした絵に）")

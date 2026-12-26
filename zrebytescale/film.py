@@ -47,7 +47,7 @@ SAME, LEAN = 6., .2      # 動かして重ねた元の絵の差が、これ（0�
 BROAD, DIM = 15, (3., 1.)        # px, 0〜255：この広さでならした明るさが、これより違う所は、混ぜない。後の値は、絵ぜんたいの明るさが
 FADE = .5                # 0〜255：これより変わっている時（だんだん暗くなる絵で、明るさを前後に引きずらない）
 TINY = 32                # px：これより小さな絵では、動きを測らない
-PARTLY = ("auto", "kirei", "split")      # 一部だけを描いても、絵ぜんたいを描いた時と同じになる方法
+PARTLY = ("auto", "kirei", "kukkiri", "split")      # 一部だけを描いても、絵ぜんたいを描いた時と同じになる方法
 NEEDS = 2400             # バイト：元の 1 px を描くのに使うメモリ
 
 
@@ -436,7 +436,7 @@ def _along(drawn: Iterator[_Drawn], k: float) -> Iterator[tuple[np.ndarray, dict
 
 def enlarge(frames: Iterable[np.ndarray], k: float, method: str = "kirei", jobs: int | None = None, done: Callable | None = None, **how) -> Iterator[tuple[np.ndarray, dict]]:
     """k 倍の RGBA と、したことを、1 枚ずつ、同じ順に返す（前のコマと同じ絵なら、同じ配列をそのまま返す）。
-    method・how：draw.enlargefolder.one と同じ（style・repair・denoise・unblur・fill・flat・thick・ink）。jobs：同時に描くコマの数（省くと、空きメモリとプロセッサから決める）
+    method・how：draw.enlargefolder.one と同じ（style・repair・denoise・unblur・fill・flat・thick・ink・strength・bokeh）。jobs：同時に描くコマの数（省くと、空きメモリとプロセッサから決める）
     done：前に作ってある絵を渡す時に。done(何番目のコマか) が (RGBA, したこと) を返せば、そのコマは描かずにそれを使い、つながりだけを次のコマへ渡す。None なら描く
     したこと：cut（何番目のカットか、0 から）・drawn（描いた割合、0〜1）・frames（動いている所で平均した、描いた絵の枚数）と、one が返す物"""
     with closing(_draw(frames, k, method, jobs, done, **how)) as drawn:
@@ -446,7 +446,7 @@ def enlarge(frames: Iterable[np.ndarray], k: float, method: str = "kirei", jobs:
 def _draw(frames, k, method, jobs, done, **how) -> Iterator[_Drawn]:
     """カットごとに直し方を決めて、変わった所だけを描く"""
     from .draw import picfile
-    from .draw.enlargefolder import colours_of, decide, one, snap
+    from .draw.enlargefolder import REDRAWN, colours_of, decide, one, snap
     fill, flat = how.pop("fill", False), how.pop("flat", "自動")
     colours = {"自動": picfile.hard, "する": colours_of}.get(flat)
     threads, pool, waiting = cv2.getNumThreads(), None, deque()                  # waiting：描いている途中のコマ
@@ -454,7 +454,7 @@ def _draw(frames, k, method, jobs, done, **how) -> Iterator[_Drawn]:
 
     def draw(pic, way, whole):
         """一部だけの絵からは、ぜんたいの濃さが読めないので、whole で決まった物を使う"""
-        pic = np.ascontiguousarray(pic if method == "kirei" and not way.few else np.uint8(np.rint(pic)))                     # kirei は、平均した絵の細かい値を、そのまま使える
+        pic = np.ascontiguousarray(pic if method in REDRAWN and not way.few else np.uint8(np.rint(pic)))                     # 描き上げる方法は、平均した絵の細かい値を、そのまま使える
         way = way.like(whole.result()[1]) if whole else way
         with room.drawing(max(1, threads)):
             return one(pic, k, method, way=way, **how)
@@ -499,9 +499,10 @@ def _draw(frames, k, method, jobs, done, **how) -> Iterator[_Drawn]:
                     on = cv2.dilate(np.uint8(on), np.ones((2 * REACH + 1,) * 2, np.uint8)) > 0
                 boxes = [] if not on.any() else [(0, 0, w, h)] if on.all() else _areas(on, _step(k, way.stretched, w, h) if method in PARTLY else None)
                 use, parts = replace(way, colours=s.colours), []
+                use = use.behind(pic) if boxes and boxes != [(0, 0, w, h)] else use
                 for x0, y0, x1, y1 in boxes:
                     every = (x1 - x0, y1 - y0) == (w, h)
-                    job = pool.submit(draw, pic[y0:y1, x0:x1], use, None if every else whole)
+                    job = pool.submit(draw, pic[y0:y1, x0:x1], use if every else use.within((x0, y0, x1, y1)), None if every else whole)
                     whole = job if every else whole
                     parts.append((None if every and on.all() else (x0, y0, x1, y1), job))
                 did["drawn"] = round(sum((q[2] - q[0]) * (q[3] - q[1]) for q in boxes) / (w * h), 3)

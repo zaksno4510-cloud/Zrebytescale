@@ -23,8 +23,11 @@ SHARP = .45                                                  # px：ぼけの幅
 LEFT, MUCH = .8, .8                                          # px：縮めた後に残すぼけ。読んだぼけの、何割を取るか
 LEVELS = 1.2, 1.7, 2.4, 3.4, 4.8, 6.8                        # px：直すぼけの幅の段
 SOFT = 1.05, 1.45                                            # px：絵ぜんたいのぼけを引いた残りが、この範囲で、はっきり → ぼけ と見なす
+WHOLE = 1.4                                                  # 絵ぜんたいのぼけの、この倍までは、読みのぶれと見て引く
 ISLAND, HOLE = 2500, 400                                     # px²：これより小さい、ぼけた島・はっきりした島は、まわりに合わせる
 NEAR = .5                                                    # 描く大きさのこの割合まで描けば、残りは引き伸ばすだけで足りる
+BEYOND, CLEAR = 2.5, 6.                                      # ぼけた所を、幅の何倍だけ外へ広げるか（にじんだ色を残さないため）。0〜255：そこで止まる、はっきりした縁の強さ
+AWAY = 15                                                    # px：はっきりした縁の両側の、この幅の中へは広げない（人物のふちに、輪が出るため）
 EVEN = 24                                                    # px：ぼけの幅をならす広さ（奥行きで決まる物なので、ゆっくりしか変わらない）
 
 
@@ -75,9 +78,9 @@ def spread(rgb: np.ndarray, value: np.ndarray, much: np.ndarray, k: int = 4, tig
     return cv2.resize(np.float32(x.reshape(H, W)), (w, h), interpolation=cv2.INTER_LINEAR)
 
 
-def blurmap(rgb: np.ndarray, noise: float = 1., p: float = 1.5) -> np.ndarray:
-    """場所ごとのぼけの幅（px）。同じ所の中では、鋭い縁・はっきりした縁の方を信じる（やわらかい塗りを、ぼけと間違えないため）"""
-    out, sure = widths(np.float32(rgb) @ LUMA, noise)
+def blurmap(rgb: np.ndarray, out: np.ndarray, sure: np.ndarray, p: float = 1.5) -> np.ndarray:
+    """場所ごとのぼけの幅（px）。out・sure：縁の点ごとの幅と、確かさ（widths）。同じ所の中では、鋭い縁・はっきりした縁の方を信じる
+    （やわらかい塗りを、ぼけと間違えないため）"""
     if not sure.any():
         return np.full(sure.shape, SHARP, np.float32)
     m = spread(rgb, np.maximum(out, SHARP) ** -p, np.where(sure > 0, np.minimum(sure * sure / 40, 60), 0))
@@ -88,15 +91,26 @@ def find(rgb: np.ndarray, blur: float = 0., noise: float = 1.) -> tuple[np.ndarr
     """(ぼけた背景か 0〜1, そこのぼけの幅 px)。blur：絵ぜんたいのぼけ"""
     if min(rgb.shape[:2]) < 32:
         return np.zeros(rgb.shape[:2], np.float32), np.ones(rgb.shape[:2], np.float32)
-    m = soft(blurmap(rgb, noise), 2.)
+    out, sure = widths(np.float32(rgb) @ LUMA, noise)
+    m = soft(blurmap(rgb, out, sure), 2.)
     L = np.log(np.maximum(m, .5))
-    w = np.float32(np.clip(np.log(np.maximum(np.sqrt(np.maximum(m * m - blur * blur, 0)), .5) / SOFT[0]) / np.log(SOFT[1] / SOFT[0]), 0, 1))
+
+    def left(m):
+        """絵ぜんたいのぼけを引いた残り"""
+        return np.sqrt(np.maximum(m * m - (WHOLE * blur) ** 2, 0))
+    w = np.float32(np.clip(np.log(np.maximum(left(m), .5) / SOFT[0]) / np.log(SOFT[1] / SOFT[0]), 0, 1))
     w = w * w * (3 - 2 * w)
     _, lab, st, _ = cv2.connectedComponentsWithStats(np.uint8(w > .5))
     w = w * cv2.dilate(np.uint8((st[:, 4] >= ISLAND)[lab] & (lab > 0)), np.ones((9, 9), np.uint8))
     _, lab, st, _ = cv2.connectedComponentsWithStats(np.uint8(w <= .5))
     w = np.where((lab > 0) & (st[:, 4] < HOLE)[lab], 1, w).astype(np.float32)
-    return np.clip((w - .5) / .35, 0, 1), np.exp(soft(w * L, EVEN) / np.maximum(soft(w, EVEN), 1e-3))
+    far, wide = np.clip((w - .5) / .35, 0, 1), np.exp(soft(w * L, EVEN) / np.maximum(soft(w, EVEN), 1e-3))
+    if not (far > .5).any():
+        return far, wide
+    near = np.clip(2 * BEYOND - cv2.distanceTransform(np.uint8(far <= .5), cv2.DIST_L2, 5) * 2 / wide, 0, 1)     # ぼけた縁の向こう側（平らな壁など）にも、にじんだ色がある
+    keen = cv2.dilate(np.uint8((sure > CLEAR) & (left(out) < SOFT[0])), np.ones((AWAY, AWAY), np.uint8)) > 0       # はっきりした縁（人物の輪郭）には、近づかない
+    _, lab = cv2.connectedComponents(np.uint8((far > .5) | ((near > 0) & ~keen)))
+    return np.maximum(far, soft(np.float32(near * (np.isin(lab, np.unique(lab[far > .5])) & (lab > 0))), 1.)), wide
 
 
 def _filled(a, on):
@@ -123,7 +137,7 @@ def _clean(g, wide, noise, need, threads):
         t, b, l, r = at                                          # noqa: E741
         p = _piece(f, *at)
         X = np.clip(cv2.resize(solve(p, dirt), None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC), 0, 255)
-        out[4 * t:4 * b, 4 * l:4 * r] = np.uint8(np.rint(stand(X, p, dirt, (4, 3))[4 * e:-4 * e, 4 * e:-4 * e]))
+        out[4 * t:4 * b, 4 * l:4 * r] = np.uint8(np.rint(stand(X, p, dirt)[4 * e:-4 * e, 4 * e:-4 * e]))
     _each(draw, h, w, threads)
     while out.shape[1] < g.shape[1] * need * NEAR:
         out = _more(out, threads)
