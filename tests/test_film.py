@@ -104,7 +104,8 @@ def test_a_part_drawn_alone_is_the_same_as_in_the_whole(talking, k, method):
     a, b = (np.dstack([shot(q, 0), np.full((168, 168), 255, np.uint8)]) for q in talking)
     out, told = made([a, b], k, method)
     assert 0 < told[1]["drawn"] < .6
-    assert off(out[1], one(b, k, method)[0]).max() < 12
+    d = off(out[1], one(b, k, method)[0])
+    assert d.max() < 16 and (d >= 4).mean() < .001
 
 
 @pytest.mark.parametrize("method", ("auto", "kirei"))

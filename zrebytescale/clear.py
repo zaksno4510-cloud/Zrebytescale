@@ -18,6 +18,7 @@ import cv2
 import numpy as np
 import scipy.fft as FT
 from scipy.optimize import minimize
+from scipy.special import erf
 
 from .diagnose import BLOCKS, blocks_of
 from .stack import noise_of
@@ -26,9 +27,7 @@ LUMA = np.float32((.299, .587, .114))
 TO = np.float32([[.299, .587, .114], [-.1687, -.3313, .5], [.5, -.4187, -.0813]])
 BACK = np.float32(np.linalg.inv(TO))
 SIDE, LOOKS, WAVES = 192, 3, 1200        # ぼけを読む升の大きさ・数、読む波の数
-KEEP = .3, .2                            # 1 px あたり：これより低い波は、JPEG（画質 40 から）や動画（crf 28 まで）でも残る
-KEEN, STRONG, REACH = .5, (40., 24.), 6  # いちばん鋭い縁の 1 px の段差 × ぼけ（画素の分も足した物）。0〜255：強い縁と見なす段差（足りなければ、次を使う）。px：縁を片側へたどる長さ
-SOME, BLURRED, MATCH = 60, (.75, .95), 1.3                               # 縁の読みに要る縁の数。px：いちばん鋭い所の縁もこれより甘ければ、ぼけた絵（間は、なだらかに移る）。波の読みと縁の読みの違いが、この倍までなら合っている
+STRONG, REACH, SOME = (40., 24.), 6, 60  # 0〜255：強い縁と見なす段差（足りなければ、次を使う）。px：縁を片側へたどる長さ。縁の読みに要る縁の数
 QUIET, STILL = 1.5, .5                   # 0〜255：雑音の下限。これより小さく見込むと、わずかな食い違いを追って面がざらつく。STILL は、線や縁のそばだけを解き直す時の下限
 SOFTEST, SHARPEST = 2.4, .15             # px：解くぼけの範囲
 STEPS = (.0003, .002, .012, .064)        # 縁の判定を、少しずつ厳しくする
@@ -45,7 +44,12 @@ ROUND, ALIKE = 20, (8., 9., 1.2)         # px：まだらをならす広さ。0�
 CEL = .08, .2                            # 平らな塗りの割合が、これより少なければ塗りの絵、多ければセル塗り・字の絵
 OWN, FADE = .35, (.4, .8)                # px：ぼけの無い絵でも、読みはこのくらいに出る（二乗で引く）。引くのは、読みがこの範囲より小さい時だけ
 LINES, SLIM = 40, .35                    # 細い線の太り方を信じるのに要る線の数。px：ぼけがこれより大きければ、波の読みの方を使う
-NARROW = 1.25                            # ぼけは、いちばん鋭い縁の幅から画素の分を引いた物の、この倍まで
+FOLDS = .08, .1, .4                      # 縁の折り返し（段差で割る）：両側ともこれより大きければ、ぼけの物差しにならない。これより小さければ塗りの境、これより大きければ細い線
+SHY = .45, .75, .15                      # 縁の読みは、大きなぼけでは小さめに出る：この読みから、この読みにかけて、この割合まで足す
+RIM = .12                                # 白いふちの量の、しきい（まわりの、いちばん明るい所をこえた分の合計÷線の深さの合計）
+RIMS = (.33, .45, .503, .567, .655, .79, .924, 1.134, 1.434), (0., .1, .3, .45, .6, .8, 1., 1.3, 1.7)        # ふちがしきいに届く σ → 本当のぼけ（答えの分かる絵 22 枚の、まん中）
+FAR = .15, .4                            # px：ふちの読みがほかの読みよりこれだけ小さければ、信じる割合を減らし始め、これだけ小さければ使わない（もともと明るいふちを描いた線など）
+LEAN = .35, .8, 1.6                      # 圧縮された絵で、縁の読みへ寄せる割合：縁の読みがこれより小さい時の割合。px：この読みから、この読みにかけて、ぜんぶ寄せる
 NEARBY, AGAIN = (1.5, 6.), (.45, .75)    # firmer：0〜255：この傾きから先を、線や縁のそばと見る。px：ぼけがこの範囲をこえたら使う（間は、なだらかに移る。小さなぼけは、読みの外れが響くので控えめに）
 CELLS, TURN, OVERS = 24, 9, (0., .25, .5, .75, 1.)                       # 行き過ぎを読む時の、波の升の数・向きの区切り・試す量
 
@@ -204,15 +208,10 @@ def _blur_of(y, noise, top=1., over=0.):
     return abs(float(best.x[0])), float(np.exp(best.x[3]))
 
 
-def _kept(looks, noise, over=0.):
-    """ぼけ σ を、圧縮で消えない、低い波だけで読む。JPEG や動画は細かい波から捨てるので、全部の波で読むと、ぼけた絵ほど「鋭い」と読み違える"""
-    return max(float(np.median([_blur_of(t, noise, top, over)[0] for t in looks])) for top in KEEP)
-
-
-def _keen(y):
-    """ぼけ σ を、鋭い縁から：一続きに上がる（下がる）所の、いちばん急な 1 px が、段差ぜんたいの何割を受け持つか。鋭いほど大きく、JPEG・動画・雑音でも
-    ほとんど変わらない。その 9 割の所で読む。縁が足りなければ None"""
-    seen = []
+def _rises(y):
+    """一続きに上がる（下がる）所ごとに：いちばん急な 1 px が、段差ぜんたいの何割を受け持つか・段差・段の端から先の折り返し（段差で割る。小さい方, 大きい方）。
+    塗りと塗りの境は折り返さず、細い線の縁は片側で折り返し、細い線が並ぶ所は両側で折り返す"""
+    out = [np.zeros((4, 0), np.float32)]
     for a in (y, np.ascontiguousarray(y.T)):
         d = a[:, 1:] - a[:, :-1]
         if d.shape[1] < 2 * REACH + 3:
@@ -221,19 +220,88 @@ def _keen(y):
         top = (m >= np.roll(m, 1, 1)) & (m > np.roll(m, -1, 1)) & (m > STRONG[-1] / 8)
         top[:, :REACH] = top[:, -REACH:] = False
         j, i = np.nonzero(top)
-        sign, high = np.sign(d[j, i]), m[j, i].copy()
+        sign, high, back = np.sign(d[j, i]), m[j, i].copy(), []
         for side in (-1, 1):
-            on = np.ones(len(j), bool)
+            on, end = np.ones(len(j), bool), i + (side > 0)
             for n in range(1, REACH + 1):
                 v = d[j, i + side * n] * sign
                 on &= v > 0
                 high += np.where(on, v, 0)
-        seen.append(np.stack([m[j, i] / high, high]))
-    share, high = np.hstack(seen) if seen else np.zeros((2, 0))
-    for least in STRONG:
-        if (high > least).sum() >= SOME:
-            return float(np.sqrt(max((KEEN / np.quantile(share[high > least], .9)) ** 2 - 1 / 12, 0)))
+                end = np.where(on, end + side, end)
+            back.append(np.max([(a[j, end] - a[j, np.clip(end + n * side, 0, a.shape[1] - 1)]) * side * sign for n in (1, 2)], 0))
+        out.append(np.stack([m[j, i], high, np.minimum(*back), np.maximum(*back)]) / np.stack([high, np.ones_like(high), high, high]))
+    return np.hstack(out)
+
+
+@lru_cache(1)
+def _scales():
+    """(ぼけ σ, その時の割合：塗りの境, その時の割合：ごく細い線)。線は、ぼけると痩せて低くなるので、同じぼけでも、1 px の受け持つ割合が大きい"""
+    s = np.linspace(0, SOFTEST, 97)
+    k = 1 / np.maximum(s, 1e-3)
+    step = erf(k / 2 ** .5) - s * (2 / np.pi) ** .5 * (1 - np.exp(-k * k / 2))
+    x = np.arange(9.)
+    seen = []
+    for at in np.linspace(0, .5, 11):                                              # 線が画素のどこに乗るか。いちばん鋭く見える所で比べる
+        e = erf((np.arange(-.5, 9) - at) * k[:, None] / 2 ** .5)
+        p = (e[:, 1:] - e[:, :-1])[:, :len(x)]
+        seen.append(np.abs(np.diff(p, axis=1)).max(1) / p[:, 0])
+    return s, np.minimum.accumulate(step), np.minimum.accumulate(np.max(seen, 0))
+
+
+def _edged(rises):
+    """ぼけ σ を、いちばん鋭い縁から。塗りと塗りの境（折り返さない縁）が足りれば、それだけで読む：答えの分かる絵 22 枚で、σ .3〜1.3 を .1 px ほどの外れで
+    当てた。足りなければ、細い線の縁も、線の物差しで読んで使う（太い線では大きめに出るので、上限）。両側で折り返す所は、どれだけぼけても鋭く見えるので
+    使わない。縁が足りなければ None"""
+    share, high, less, more = rises
+    s, step, line = _scales()
+    much = np.clip((more - FOLDS[1]) / (FOLDS[2] - FOLDS[1]), 0, 1)
+    flat = np.interp(-share, -step, s)
+    for v, go, at in ((flat, more < FOLDS[1], .05), ((1 - much) * flat + much * np.interp(-share, -line, s), less < FOLDS[0], .1)):
+        for least in STRONG:
+            on = (high > least) & go
+            if on.sum() >= SOME:
+                got = float(np.quantile(v[on], at))
+                return got * (1 + SHY[2] * float(np.clip((got - SHY[0]) / (SHY[1] - SHY[0]), 0, 1))) if at == .05 else got
     return None
+
+
+def _rimmed(y, noise):
+    """ぼけ σ を、戻しすぎた時に出る白いふちから：ぼけを σ と見て逆算すると、本当のぼけより大きい σ では、暗い線の両わきが、まわりのどこよりも明るくなる。
+    そのふちの量（線の深さで割る）が RIM に届く σ を、答えの分かる絵で作った物差しで読み替える。絵の種類にほとんどよらず、JPEG やざらつきのある絵でも効く。
+    暗い線が足りなければ None"""
+    k, p = np.ones((5, 5), np.uint8), 10
+    deep = cv2.morphologyEx(y, cv2.MORPH_CLOSE, k) - y
+    line = deep > max(20, 8 * noise)
+    if line.sum() < SOME:
+        return None
+    near, top, much = cv2.dilate(np.uint8(line), k) > 0, cv2.dilate(y, k) + 1.5 * noise, float(deep[line].sum())
+    a = cv2.copyMakeBorder(y, p, p, p, p, cv2.BORDER_REFLECT)
+    F = FT.rfft2(a)
+    r2 = np.fft.fftfreq(a.shape[0])[:, None] ** 2 + np.fft.rfftfreq(a.shape[1])[None] ** 2
+
+    def rim(s):
+        G = np.exp(-2 * np.pi ** 2 * s * s * r2)
+        return float(np.maximum(FT.irfft2(F * (G / (G * G + 1e-3)), a.shape)[p:-p, p:-p] - top, 0)[near].sum()) / much
+    lo, hi = .1, 1.6
+    if rim(hi) < RIM:
+        return SOFTEST
+    for _ in range(7):
+        mid = (lo + hi) / 2
+        lo, hi = (lo, mid) if rim(mid) > RIM else (mid, hi)
+    return float(np.interp((lo + hi) / 2, *RIMS))
+
+
+def _agreed(own, edge, rim, wave) -> float:
+    """三つの読み（波・縁・ふち）から、ぼけ σ をひとつに決める。大きく読み違えると線を削りすぎるので、低い方に寄せる。own：波の読み（圧縮で細かい波が
+    消えた絵では None）"""
+    if own is None and rim is not None and edge is not None:                       # JPEG や動画：小さなぼけはふちの読みが、大きなぼけは縁の読みが正しい
+        return rim + (edge - rim) * (.5 if edge < rim else LEAN[0] + (1 - LEAN[0]) * (1 - _fall(edge, *LEAN[1:])))
+    if own is None:
+        return next(q for q in (edge, rim, wave) if q is not None)
+    low = min(q for q in (own, edge) if q is not None)
+    if rim is None:
+        return low
+    return low + (rim - low) / 2 * _fall(low - rim, *FAR)
 
 
 def _squares(y) -> float:
@@ -373,19 +441,16 @@ def read(pic: np.ndarray) -> Dirt:
         _unpair(Y)
     rough, looks = noise_of(f), _busy(y)
     many = _busy(y, many=3 * LOOKS)
-    over, edges = _shrunk(many, max(rough / 1.3, .5)), sorted((q, i) for i, q in enumerate(map(_keen, many)) if q is not None)
+    over, rises = _shrunk(many, max(rough / 1.3, .5)), [_rises(t) for t in many]
     wave, noise = (float(np.median(q)) for q in zip(*(_blur_of(t, max(rough / 1.3, .5), over=over) for t in looks)))
     jpeg = float(np.clip((blocks_of(f) - BLOCKS) / .3, 0, 1))
     cel = float(np.clip((flat_share(y) - CEL[0]) / (CEL[1] - CEL[0]), 0, 1))
     m = _blots(y, (Y[..., 1], Y[..., 2]))
-    narrow = NARROW * np.sqrt(max(edges[0][0] ** 2 - KEEN ** 2 + 1 / 12, 0)) if edges else None
-    blur = min(q for q in (_own(wave, max(cel, (1 - jpeg) * (1 - min(m / 2.5, 1)))), _thin(y, rough, over), narrow) if q is not None)
     pressed = paired or _squares(y) > SQUARED
-    if pressed:                                                                   # 圧縮で細かい波が消えた絵では、波の読みを、いちばん鋭い所の縁と突き合わせる
-        if edges and edges[0][0] > BLURRED[0] and blur < edges[0][0] / MATCH:
-            sharp = edges[0][0]
-            kept = min(max(_kept([many[i] for _, i in edges[:LOOKS]], max(rough / 1.3, .5), over), sharp / MATCH), sharp)
-            blur += (kept - blur) * min((sharp - BLURRED[0]) / (BLURRED[1] - BLURRED[0]), 1)
+    own = None if pressed else _own(wave, max(cel, (1 - jpeg) * (1 - min(m / 2.5, 1))))
+    edges = sorted((q, i) for i, q in enumerate(map(_edged, rises)) if q is not None)
+    rims = [q for q in (_rimmed(many[i], max(rough / 1.3, .5)) for i in ([i for _, i in edges] or range(len(many)))[:LOOKS]) if q is not None]
+    blur = min(q for q in (_agreed(own, edges[0][0] if edges else None, float(np.median(rims)) if rims else None, wave), _thin(y, rough, over)) if q is not None)
     blur = float(np.clip(blur, SHARPEST, SOFTEST))
     bleed = float(np.hypot(blur, max(1.6 * min(m / 2.5, 1), PRESSED * max(min(2 * jpeg, 1), paired))))
     if m < SPECK and jpeg < .3:                                                   # まだらや JPEG の汚れの無い絵なら、色のにじみも直に読める

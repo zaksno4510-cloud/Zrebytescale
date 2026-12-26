@@ -101,7 +101,7 @@ def test_thin_lines_are_dark_again(big, blurred):
     plain = np.float32(cv2.resize(f, (448, 448), interpolation=cv2.INTER_CUBIC)) @ CL.LUMA
     low = lambda a: np.sort(a[row, 100:350], 1)[:, :8].mean()                                        # noqa: E731
     X = np.float32(X[..., :3]) @ CL.LUMA
-    assert low(X) < low(plain) - 15 and low(X) > low(T) - 12
+    assert low(X) < low(plain) - 15 and abs(low(X) - low(T)) < 20                                    # 薄すぎても、黒すぎてもいけない
 
 
 def test_bled_colours_come_back_to_the_lines(big):
@@ -273,7 +273,7 @@ def test_real_light_lines_stay():
     y = np.float32(KR.enlarge(rgba(f), (480, 480))[0][..., :3]) @ CL.LUMA
     light = cv2.erode(np.uint8(np.float32(T) @ CL.LUMA > 240), np.ones((3, 3), np.uint8)) > 0
     plain = np.float32(cv2.resize(f, (480, 480), interpolation=cv2.INTER_CUBIC)) @ CL.LUMA
-    assert light.sum() > 1000 and np.median(y[light]) > max(238, np.median(plain[light]) + 8)
+    assert light.sum() > 1000 and np.median(y[light]) > max(230, np.median(plain[light]) + 40)
 
 
 def test_jpeg_is_told_from_straight_lines():
@@ -321,10 +321,16 @@ def test_half_sized_colour_of_a_film_leaves_no_stripes(big):
     assert how["paired"] and colour(out)[0] < .9 * colour(plain)[0] and colour(out)[0] < .65 * colour(raw)[0] and colour(out)[1] < .85 * colour(raw)[1]
 
 
-@pytest.mark.parametrize("blur, low, high", [(0, .1, .24), (.3, .2, .38), (.45, .4, .62), (.6, .52, .74), (1., .82, 1.1)])
+@pytest.mark.parametrize("blur, low, high", [(0, .1, .24), (.3, .2, .36), (.45, .38, .55), (.6, .52, .7), (1., .84, 1.08)])
 def test_how_blurred_a_drawing_is_comes_out_of_the_drawing_itself(blur, low, high):
-    """ぼけの無い絵を「少しぼけている」と読むと、くっきりした線を削りすぎる"""
+    """ぼけを .1 px 大きく読み違えるだけで、輪郭の近さが 4 dB 落ちる（小さく読み違えた時は、その半分ほど）"""
     assert low <= CL.read(spoiled(scene(80), blur)).blur <= high
+
+
+@pytest.mark.parametrize("draw", [lambda: windows(), lambda: windows(rim=True), lambda: text_scene()])
+def test_thin_lines_do_not_pass_for_sharp_edges(draw):
+    """細い線の縁は、ぼけても一気に変わる。塗りの境と同じ物差しで測ると、ぼけた線画を「ぼけていない」と読み違える"""
+    assert CL.read(spoiled(draw(), 0)).blur < .25 and .48 <= CL.read(spoiled(draw(), .6)).blur <= .68
 
 
 def test_a_sharp_drawing_grows_and_grows_again_without_wearing_down():
