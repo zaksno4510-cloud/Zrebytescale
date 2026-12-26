@@ -22,7 +22,7 @@ AROUND = 800         # px：混ぜ方と傷みを決めるのに見る、切り�
 MARGIN = 16          # px：切り口の外側に付けて描き、後で落とす分
 METHODS = ("auto", "kirei")
 DRAWN = 8            # 倍：ここまでを一度に描く。その先は、見る所だけを残して 2 倍ずつ近づく（形は変わらず、輪郭だけがくっきりしていく）
-MOST = 1024.
+MOST = 8192.         # 倍：2 px が 16384 px になる倍率。仕上がりの大きさの上限の方が、先に効く
 LONGEST = 16384      # px：仕上がりの長い辺
 
 
@@ -134,7 +134,7 @@ def arguments(p) -> None:
     p.add_argument("-o", "--out", type=Path, required=True, help="書く絵")
     p.add_argument("--box", required=True, help="切り抜く所：左,上,幅,高さ（px か %%）")
     how = p.add_mutually_exclusive_group()
-    how.add_argument("--scale", type=float, default=4., help="倍率（1〜1024、既定 4）")
+    how.add_argument("--scale", type=float, default=4., help="倍率（1〜8192、既定 4。仕上がりは、長い辺が 16384 px まで）")
     how.add_argument("--width", type=int, help="仕上がりの幅（px）。--scale の代わり")
     p.add_argument("--repair", choices=("自動", "しない"), default="自動", help="自動（既定）：雑音・ぼけを測り、傷んでいる時だけ直す（--method kirei は、いつも自分で決める）")
     p.add_argument("--method", choices=METHODS, default="auto", help="auto（既定）：元に忠実に。kirei：アニメ絵のぼけ・にじんだ色・小さな字を直し、線を細く濃く入れて、きれいにする")

@@ -16,6 +16,7 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
+from PIL.PngImagePlugin import PngInfo
 
 SUFFIXES = (".png", ".tga", ".tif", ".tiff", ".bmp", ".jpg", ".jpeg", ".webp")
 CLEAR = (".png", ".tga", ".tif", ".tiff", ".webp")          # can hold a clear background
@@ -35,6 +36,7 @@ class Info:
     icc: bytes | None = None
     compression: str | None = None
     deep: bool = False            # more than 8 bits a channel in the file: read as 8
+    note: str | None = None       # words to write into the file (PNG, TIFF, JPEG)
 
 
 def is_picture(path) -> bool:
@@ -107,6 +109,13 @@ def write(path, rgba: np.ndarray, info: Info | None = None) -> None:
         keep["quality"] = 95
     if suffix == ".webp":
         keep["lossless"] = True
+    if info.note and suffix == ".png":
+        keep["pnginfo"] = PngInfo()
+        keep["pnginfo"].add_itxt("Description", info.note, "ja", "説明")
+    elif info.note and suffix in (".tif", ".tiff"):
+        keep["description"] = info.note.encode("utf-8")
+    elif info.note and suffix in (".jpg", ".jpeg"):
+        keep["comment"] = info.note.encode("utf-8")
     path.parent.mkdir(parents=True, exist_ok=True)
     part = path.with_name(f".{path.stem}.{os.getpid()}.part{path.suffix}")
     try:

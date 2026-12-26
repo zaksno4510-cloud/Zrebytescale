@@ -1,6 +1,7 @@
 """python -m zrebytescale folder <絵のフォルダ か 絵 …> -o <出力フォルダ>
 python -m zrebytescale crop   <絵> --box 左,上,幅,高さ -o <出力の絵>
 python -m zrebytescale letter <絵> -o <出力の絵> --box 左,上,幅,高さ --text 正しい字
+python -m zrebytescale sample <絵> -o <出力の絵> --with 形の見本.png --box 左,上,幅,高さ
 python -m zrebytescale stack  <連番のフォルダ か 絵 …> -o <出力の絵 か フォルダ（--all）>"""
 from __future__ import annotations
 
@@ -29,6 +30,10 @@ def main(argv=None) -> int:
     q = sub.add_parser("letter", help="正しい字を教えて、つぶれた字を描き直す")
     retype.arguments(q)
     q.set_defaults(run=retype.run_cli)
+    from . import sample
+    q = sub.add_parser("sample", help="形の見本を渡して、ぼけた・小さすぎる物を、その形で描き直す")
+    sample.arguments(q)
+    q.set_defaults(run=sample.run_cli)
     from . import frames
     q = sub.add_parser("stack", help="少しずつずれた何枚かを重ねて、1 枚には無い細かさを取り戻す")
     frames.arguments(q)

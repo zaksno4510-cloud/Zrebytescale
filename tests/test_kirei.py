@@ -301,3 +301,21 @@ def test_blots_are_told_from_fine_coloured_detail(big):
     small = spoiled(big, .6)
     assert CL.read(small).blots == 0
     assert 2.5 < CL.read(_blotted(np.float32(small), 5)).blots < 10
+
+
+@pytest.mark.parametrize("blur, low, high", [(0, .1, .24), (.3, .2, .38), (.45, .4, .62), (.6, .52, .74), (1., .82, 1.1)])
+def test_how_blurred_a_drawing_is_comes_out_of_the_drawing_itself(blur, low, high):
+    """ぼけの無い絵を「少しぼけている」と読むと、くっきりした線を削りすぎる"""
+    assert low <= CL.read(spoiled(scene(80), blur)).blur <= high
+
+
+def test_a_sharp_drawing_grows_and_grows_again_without_wearing_down():
+    """ぼけの無い絵：一度に 4 倍しても、2 倍を 2 回重ねても、補間よりずっと答えに近いまま"""
+    big = scene(80)
+    f, T = spoiled(big), made(big, 4)
+    g = np.hypot(*np.gradient(np.float32(T).mean(2)))
+    edge = cv2.dilate(np.uint8(g > np.quantile(g, .93)), np.ones((3, 3), np.uint8)) > 0
+    once = KR.enlarge(rgba(f), (320, 320))[0]
+    twice = KR.enlarge(KR.enlarge(rgba(f), (160, 160))[0], (320, 320))[0]
+    plain = db(cv2.resize(f, (320, 320), interpolation=cv2.INTER_CUBIC), T, edge)
+    assert db(once, T, edge) > plain + 4.5 and db(twice, T, edge) > plain + 3.2

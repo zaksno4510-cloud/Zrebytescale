@@ -24,7 +24,7 @@ TO = np.float32([[.299, .587, .114], [-.1687, -.3313, .5], [.5, -.4187, -.0813]]
 BACK = np.float32(np.linalg.inv(TO))
 SIDE, LOOKS, WAVES = 192, 3, 1200        # ぼけを読む升の大きさ・数、読む波の数
 QUIET = 1.5                              # 0〜255：雑音の下限。これより小さく見込むと、わずかな食い違いを追って面がざらつく
-SOFTEST, SHARPEST = 2.4, .3              # px：解くぼけの範囲
+SOFTEST, SHARPEST = 2.4, .15             # px：解くぼけの範囲
 STEPS = (.0003, .002, .012, .064)        # 縁の判定を、少しずつ厳しくする
 TURNS, POWER = 3, .4
 HOLD = 3e-4                              # 前の絵に留まる強さ（ごく低い波で、単精度の桁落ちを防ぐ）
@@ -34,7 +34,10 @@ EVENLY, OWNED = .83, .47                 # いちばん静かな升と、ふつ�
 WIDEST = 3.2                             # px：解く色のにじみの上限
 PRESSED = 1.15                           # px：JPEG が色だけに足すにじみ（画質 40〜92 の絵 6 枚で決めた）
 ROUND, ALIKE = 20, (8., 9., 1.2)         # px：まだらをならす広さ。0〜255：同じと見なす明るさ・色の差。px：先に色だけならす幅
-CEL, OWN = (.08, .2), .3                 # 平らな塗りの割合がこれより多い絵（セル塗り・字）は、線の太さぶん、ぼけが OWN px（二乗で引く）大きく読まれる
+CEL = .08, .2                            # 平らな塗りの割合が、これより少なければ塗りの絵、多ければセル塗り・字の絵
+OWN, FADE = .3, (.35, .5)                # px：ぼけの無い絵でも、波の読みはこのくらいに出る（二乗で引く）。塗りの絵で引くのは、読みがこの範囲より小さい時だけ
+CLEAN, SPREAD, TIGHT = 60, .18, .45      # 縁の幅を信じるのに要る縁の数。ぼけの無い縁の、変化の広がり（px²。画素の分）。ぼけがこれより大きければ、波の読みの方を使う
+LINES, SLIM = 40, .35                    # 同じく、細い線の太り方を信じるのに要る数と、その上限
 
 
 def ycc(a: np.ndarray) -> np.ndarray:
@@ -116,6 +119,64 @@ def _blur_of(y, noise):
     return abs(float(best.x[0])), float(np.exp(best.x[3]))
 
 
+def _less(blur, cel, clean):
+    """波の読みから、ぼけの無い絵でも出る分を引く。塗りの絵で、はっきりぼけた・汚れた物では引かない（少し強めに解いた方が、答えに近い）"""
+    much = max(cel, clean * float(np.clip((FADE[1] - blur) / (FADE[1] - FADE[0]), 0, 1)))
+    return float(np.sqrt(max(blur ** 2 - much * OWN ** 2, 0)))
+
+
+def _step(y, noise, r=3):
+    """ぼけ σ（上限）を、縁の幅から直に測る：両側が平らな、まっすぐな段の縁だけを集め、変化の広がり（分散）から画素の分を引く。
+    縁のはっきりした絵ではほとんど正確で、塗りの絵では、いちばんはっきりした縁でもこれより甘い、という上限になる。縁が足りない・ぼけが大きい時は None"""
+    out = []
+    for a in (y, np.ascontiguousarray(y.T)):
+        d = a[:, 1:] - a[:, :-1]
+        if d.shape[1] < 2 * r + 3:
+            return None
+        slope = cv2.Sobel(a, cv2.CV_32F, 0, 1)[:, r:-r - 1]
+        across = cv2.Sobel(a, cv2.CV_32F, 1, 0)[:, r:-r - 1]
+        rise, far = a[:, 2 * r + 1:] - a[:, :-2 * r - 1], np.abs(d)
+        high = np.abs(rise)
+        here = far[:, r:-r]
+        go = (high > max(24, 14 * noise)) & (np.abs(slope) < .2 * np.abs(across)) & (here >= cv2.dilate(far, np.ones((1, 2 * r + 1), np.uint8))[:, r:-r])
+        go &= far[:, :-2 * r] + far[:, 2 * r:] < .03 * high + 1.2 * noise
+        j, i = np.nonzero(go)
+        w = d[j[:, None], i[:, None] + np.arange(2 * r + 1)] / rise[j, i][:, None]
+        w = w[np.abs(w).sum(1) < 1.06 + 1.6 * noise / high[j, i]]                 # 行ったり来たりしない（線ではなく、段）
+        at = np.arange(-r, r + 1)
+        out.append(w @ (at * at) - (w @ at) ** 2)
+    v = np.concatenate(out)
+    got = float(np.sqrt(max(np.median(v) - SPREAD, 0))) if len(v) >= CLEAN else TIGHT
+    return got if got < TIGHT else None
+
+
+def _thin(y, noise, r=3):
+    """同じく、細い線の太り方から：両側が同じ明るさで平らな、まっすぐな線だけを集め、変化の広がりから、画素の分と、線の太さの分（いちばん濃い線と同じ色だった時の太さ）を引く"""
+    at, out = np.arange(-r, r + 1), {1: [], -1: []}
+    for a in (y, np.ascontiguousarray(y.T)):
+        if min(a.shape) < 2 * r + 3:
+            return None
+        lo, hi = a[:, :-2 * r], a[:, 2 * r:]
+        base = (lo + hi) / 2
+        high = np.abs(a[:, r:-r] - base)
+        go = (high > max(30, 18 * noise)) & (np.abs(lo - hi) < .06 * high + 1.5 * noise)
+        go &= np.maximum(np.abs(a[:, 1:1 - 2 * r] - lo), np.abs(a[:, 2 * r - 1:-1] - hi)) < .05 * high + 1.2 * noise
+        go[[0, -1]] = False
+        j, i = np.nonzero(go)
+        sign = np.where(a[j, i + r] > base[j, i], 1, -1)
+        up, w, down = ((a[(j + d)[:, None], i[:, None] + r + at] - base[j, i][:, None]) * sign[:, None] for d in (-1, 0, 1))
+        much = [np.maximum(q.sum(1), 1e-3) for q in (up, w, down)]
+        mid = [q @ at / m for q, m in zip((up, w, down), much)]                     # 線のまん中（上の行・この行・下の行）
+        ok = (np.abs(mid[2] - mid[0]) < .4) & (np.abs(mid[0] + mid[2] - 2 * mid[1]) < .15) & (w[:, r] >= np.maximum(w[:, r - 1], w[:, r + 1])) & (w.min(1) > -.04 * high[j, i] - noise)
+        v = np.stack([w @ (at * at) / much[1] - mid[1] ** 2, much[1], high[j, i]], 1)[ok]
+        for s in out:
+            out[s].append(v[sign[ok] == s])
+    v = [np.concatenate(q) for q in out.values()]
+    v = np.concatenate([q[:, 0] - np.minimum(q[:, 1] / np.quantile(q[:, 2], .98), 3) ** 2 / 12 for q in v if len(q)] or [np.zeros(0)])
+    got = float(np.sqrt(max(np.median(v) - 1 / 12, 0))) if len(v) >= LINES else SLIM
+    return 1.15 * got if got < SLIM else None                                        # 1.15：窓の外へ広がった分
+
+
 def _blots(y, c) -> float:
     """色のまだらの大きさ（0〜255）。明るさと連れ立って変わる色を引いて、升ごとの、いちばん静かな 1/4 で読む。
 
@@ -179,17 +240,18 @@ def read(pic: np.ndarray) -> Dirt:
         return Dirt(SHARPEST, QUIET, SHARPEST, 0., 0.)
     Y = ycc(f)
     y = Y[..., 0]
-    seen = [_blur_of(t, max(noise_of(f) / 1.3, .5)) for t in _busy(y)]
+    rough = noise_of(f)
+    seen = [_blur_of(t, max(rough / 1.3, .5)) for t in _busy(y)]
     blur, noise = (float(np.median(q)) for q in zip(*seen))
     jpeg = float(np.clip((blocks_of(f) - BLOCKS) / .3, 0, 1))
     cel = float(np.clip((flat_share(y) - CEL[0]) / (CEL[1] - CEL[0]), 0, 1))
-    blur = np.sqrt(max(blur ** 2 - cel * OWN ** 2, 0))
-    blur = float(np.clip(blur + .2 * jpeg, SHARPEST, SOFTEST))                    # ます目の圧縮は、線のまわりに細かい汚れを足すので、ぼけが小さめに出る
     m = _blots(y, (Y[..., 1], Y[..., 2]))
+    blur = min(q for q in (_less(blur, cel, (1 - jpeg) * (1 - min(m / 2.5, 1))), _step(y, rough), _thin(y, rough)) if q is not None)
+    blur = float(np.clip(blur + .2 * jpeg, SHARPEST, SOFTEST))                    # ます目の圧縮は、線のまわりに細かい汚れを足すので、ぼけが小さめに出る
     bleed = float(np.hypot(blur, max(1.6 * min(m / 2.5, 1), PRESSED * min(2 * jpeg, 1))))
     if m < SPECK and jpeg < .3:                                                   # まだらや JPEG の汚れの無い絵なら、色のにじみも直に読める
         got = _bleed_of(Y[..., 1:])
-        bleed = max(bleed, min(got, WIDEST)) if got > blur + .3 else bleed
+        bleed = max(bleed, min(got, WIDEST)) if got > max(blur, OWN) + .3 else bleed
     m = max(m, 2.5 * jpeg)
     return Dirt(blur, max(noise * 1.2, QUIET + 3 * min(m / 2.5, 1)), bleed, m, jpeg)          # 色の傷んだ絵は、明るさもざらついている
 

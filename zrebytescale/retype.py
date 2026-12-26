@@ -469,6 +469,14 @@ def _way(pic, box, rows, fonts, blur) -> bool:
     return good[True] >= good[False]
 
 
+def _near(pic, box):
+    """枠のまわり（ぼけを読むのに、少なくとも 48 px 角）"""
+    (x, y, w, h), (H, W) = box, pic.shape[:2]
+    a, b = max(6, (49 - w) // 2), max(6, (49 - h) // 2)
+    l, t = max(min(x - a, W - 48), 0), max(min(y - b, H - 48), 0)                    # noqa: E741
+    return pic[t:max(y + h + b, 48), l:max(x + w + a, 48)]
+
+
 def redraw(rgba: np.ndarray, spots, k: float = 1., method: str | None = None, font=None, tall: bool | None = None) -> tuple[np.ndarray, list[Line]]:
     """(k 倍にして、字を描き直した RGBA, 合わせた行)。spots：[(枠 (左, 上, 幅, 高さ), 正しい字（行の切れ目は |）)]。
     method：字の外の描き方（kirei・auto・そのまま。省くと、1 倍はそのまま、拡大は kirei）"""
@@ -480,14 +488,15 @@ def redraw(rgba: np.ndarray, spots, k: float = 1., method: str | None = None, fo
         raise RetypeError(f"--method は {'・'.join(METHODS)} です")
     if not spots:
         raise RetypeError("--box と --text で、描き直す所と正しい字を指定してください")
-    pic, fonts, lines = rgba[..., :3], fonts_in(font), []
-    blur = read(np.float32(pic)).blur
+    pic, fonts, lines, spread = rgba[..., :3], fonts_in(font), [], []
     for box, text in spots:
+        blur = read(np.float32(_near(pic, box))).blur                                 # 字のぼけは、字のまわりだけから読む（絵のほかの所は、くっきりしていることがある）
         rows = [q for q in text.replace("\\n", "|").replace("\n", "|").split("|") if q.strip()]
         if not rows:
             raise RetypeError("--text が空です")
         way = _way(pic, box, rows, fonts, blur) if tall is None and len(rows) > 1 else tall
-        lines += together(pic, split(pic, box, len(rows), bool(way)), rows, fonts, blur, way)
+        got = together(pic, split(pic, box, len(rows), bool(way)), rows, fonts, blur, way)
+        lines, spread = lines + got, spread + [blur] * len(got)
     size = (int(round(rgba.shape[1] * k)), int(round(rgba.shape[0] * k)))
     if method == "kirei":
         from .kirei import enlarge
@@ -497,7 +506,7 @@ def redraw(rgba: np.ndarray, spots, k: float = 1., method: str | None = None, fo
     else:
         from .draw.enlargefolder import one
         big = one(rgba, k, "auto")[0]
-    for q in lines:
+    for q, blur in zip(lines, spread):
         big = draw(big, q, k, blur)
     return big, lines
 
