@@ -88,6 +88,21 @@ def test_only_the_letters_change(fonts):
     assert np.abs(out[s][..., :3] - T[s]).mean() < .5 * np.abs(pic[s] - T[s]).mean()      # ぼける前の字に近づく
 
 
+@pytest.mark.parametrize("k", [1, 3])
+@pytest.mark.parametrize("ink", [(36, 30, 44), (250, 250, 250), (210, 60, 40)])
+def test_letters_on_a_clear_cel(fonts, ink, k):
+    """字だけの透明な絵：色だけでなく、透明度ごと描き直す（黒い字も、白い字も）"""
+    pic, true = page(fonts[0], TEXT, paper=(0, 0, 0), ink=(255, 255, 255))                    # この絵の明るさを、透明度にする
+    cel = np.dstack([np.full_like(pic, ink), pic[..., 0]])
+    cel[pic[..., 0] < 4] = 0
+    out, (line,) = RT.redraw(cel, [(box_around(pic), TEXT)], k, font=fonts[0][0])
+    assert line.fit > .98 and out.shape == (44 * k, 96 * k, 4)
+    T, was = 255 * RT.ink_of(true, (0, 0), (96, 44), k), np.float32(cv2.resize(cel[..., 3], (96 * k, 44 * k), interpolation=cv2.INTER_CUBIC))
+    assert np.abs(out[..., 3] - T).mean() < .4 * np.abs(was - T).mean()
+    full = out[..., 3] > 200
+    assert full.any() and np.abs(out[full][:, :3].mean(0) - ink).max() < 12 and out[:6 * k, :, 3].max() < 8
+
+
 def test_letter_from_the_command(tmp_path, fonts, capsys):
     pic, true = page(fonts[1], TEXT)
     src, out = tmp_path / "a.png", tmp_path / "out" / "b.png"

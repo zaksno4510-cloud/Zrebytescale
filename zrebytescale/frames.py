@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from .draw import picfile as PF
+from .draw.enlargefolder import VERSION, _sha, _write_record
 from .stack import SPREAD, redraw, stack
 
 RECORD = "重ね.json"
@@ -76,17 +77,25 @@ def run(items, out, k: int = 2, at: int | None = None, whole: bool = False, near
         if len({f.name for f in files}) != len(files):
             raise FramesError("同じ名前の絵があります。フォルダを 1 つずつ渡してください")
         out.mkdir(parents=True, exist_ok=True)
-        kept: dict = {}
+        try:
+            before = json.loads((out / RECORD).read_text(encoding="utf-8"))["pictures"]
+        except (OSError, ValueError, KeyError, TypeError):
+            before = {}
+        settings = dict(version=VERSION, scale=k, near=near, draw=draw, noise=noise)
+        shas, record, kept = [_sha(f) for f in files], {"settings": settings, "pictures": dict(before)}, {}
         for i, f in enumerate(files):
-            if (out / f.name).exists() and not again:
+            lo, hi, dst, was = max(0, i - near), min(len(files), i + near + 1), out / f.name, before.get(f.name)
+            source = {"at": i - lo, "sha": shas[lo:hi]}                   # 重ねる絵のどれかが変わっても、作り直す
+            if not again and was and was.get("settings") == settings and was.get("from") == source and dst.is_file() and was.get("made") == _sha(dst):
+                rows.append({**was, "kept": True})
                 continue
-            lo, hi = max(0, i - near), min(len(files), i + near + 1)
             kept = {j: kept.get(j) or _read(files[j]) for j in range(lo, hi)}
             r = stack([kept[j][0] for j in range(lo, hi)], k, i - lo, drawn, noise)
-            _write(out / f.name, r, kept[i][1])
-            rows.append(_say(f.name, r))
+            _write(dst, r, kept[i][1])
+            rows.append({**_say(f.name, r), "settings": settings, "from": source, "made": _sha(dst)})
             say(f"{i + 1}/{len(files)} {f.name}　重ねた枚数の平均 {rows[-1]['used_mean']}")
-            (out / RECORD).write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
+            record["pictures"][f.name] = rows[-1]
+            _write_record(out, record, RECORD)
     return {"rows": rows, "seconds": round(time.monotonic() - began, 1), "out": str(out)}
 
 
@@ -96,7 +105,8 @@ def run_cli(a) -> int:
     except (FramesError, PF.PicFileError, ValueError) as error:
         print(f"stack: {error}")
         return 2
-    print(f"できた絵 {len(got['rows'])} 枚　{got['seconds']} 秒　→ {got['out']}")
+    kept = sum(1 for r in got["rows"] if r.get("kept"))
+    print(f"できた絵 {len(got['rows'])} 枚" + (f"（うち前にできていた {kept} 枚）" if kept else "") + f"　{got['seconds']} 秒　→ {got['out']}")
     still = [r["name"] for r in got["rows"] if not r["finer"]]
     if still:
         print("写真どうしのずれが散らばっておらず、細かさはあまり増えない絵（ノイズは減ります）：" + "、".join(still[:12]) + (f" ほか {len(still) - 12} 枚" if len(still) > 12 else ""))

@@ -2,11 +2,8 @@
 """Gradations kept as gradations when a picture is enlarged (グラデーションの保護, 2026-12-07, ユーザー提案
 「グラデーション保護：始点・終点・方向・区間ごとの RGB と変化率で表し、変化率で補間する」).
 
-Why: two things go wrong in a gradation when it is enlarged.
-  - The original's 8-bit steps grow with the enlargement: a slow gradation (a glow, a sky) shows bands.
-  - With Real-ESRGAN's fills (split-up --colour esrgan) the model draws strands, edges and dark blots in soft
-    places that the original has not (12-07, a manga page: the fine-detail pass carried them in).
-Our own fills (layers, the default) follow the original; so only the steps are theirs.
+Why: the original's 8-bit steps grow with the enlargement: a slow gradation (a glow, a sky) shows bands. And
+whatever a way of enlarging draws into a soft place that the original has not is taken out again.
 
   1. read     in the original's colour with the lines taken out (layered.take_apart), a gradation is where
               the colour changes smoothly: the change per px (smoothed) between RATE_LOW and RATE_HIGH, the

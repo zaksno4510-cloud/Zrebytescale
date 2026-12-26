@@ -200,6 +200,48 @@ class EnlargeFolderTest(unittest.TestCase):
         self.assertTrue(info.deep)
         self.assertGreater(len(np.unique(pic[..., 0])), 200)
 
+    def test_a_dark_deep_picture_stays_dark(self):
+        """16 ビットの暗い絵：絵の中のいちばん明るい所でなく、ファイルの深さから明るさを決める"""
+        dark = np.tile(np.linspace(0, 200, 64), (48, 1))
+        for name, a, top in (("a.png", dark.astype(np.uint16), 1), ("a.tif", dark.astype(np.uint16), 1), ("b.tif", (dark * 300).astype(np.uint16), 233),
+                             ("c.tif", (dark / 400).astype(np.float32), 128), ("d.tif", dark.astype(np.float32), 200)):
+            Image.fromarray(a).save(self.src / name)
+            pic, info = PF.read(self.src / name)
+            self.assertAlmostEqual(top, int(pic[..., 0].max()), delta=1, msg=name)
+            self.assertTrue(info.deep)
+        self.assertEqual([], self.go(method="layers")["failed"])
+        with Image.open(self.out / "b.tif") as im:
+            self.assertEqual("L", im.mode)                         # 白黒の絵は、白黒のまま
+
+    def test_a_photo_marked_sideways_stands_up(self):
+        a, tag = np.zeros((40, 60, 3), np.uint8), Image.Exif()
+        a[:, :20], tag[0x0112] = 255, 6                            # 右へ 90 度回して見せる印
+        Image.fromarray(a).save(self.src / "a.jpg", exif=tag)
+        pic = PF.read(self.src / "a.jpg")[0]
+        self.assertEqual((60, 40), pic.shape[:2])
+        self.assertTrue(pic[5, 20, 0] > 200 and pic[50, 20, 0] < 50)
+
+    def test_a_picture_with_nothing_to_mend_is_the_same_file(self):
+        """JPEG は、書き直すたびに傷む：直す所の無い絵は、ファイルのまま写す"""
+        a = cv2.GaussianBlur(cel()[..., :3], (0, 0), .4)
+        for i in range(2):
+            Image.fromarray(np.roll(a, i * 7, 1)).save(self.src / f"{'ab'[i]}.jpg", quality=92, subsampling=0)
+        (self.src / "c.jpg").write_bytes((self.src / "a.jpg").read_bytes())
+        Image.fromarray(cv2.GaussianBlur(a, (0, 0), 1.6)).save(self.src / "z.jpg", quality=95)
+        got = self.go(scale=1.0)
+        self.assertEqual([], got["failed"])
+        for n in "abc":
+            self.assertEqual((self.src / f"{n}.jpg").read_bytes(), (self.out / f"{n}.jpg").read_bytes(), n)
+        self.assertNotEqual((self.src / "z.jpg").read_bytes(), (self.out / "z.jpg").read_bytes())
+        self.assertEqual([], [f.name for f in self.out.iterdir() if ".part" in f.name])
+
+    def test_the_colours_of_a_jpeg_are_written_whole(self):
+        """色を 2×2 画素ずつまとめて書くと、細い色の線がにじむ"""
+        a = np.full((64, 64, 3), 255, np.uint8)
+        a[:, 20::12] = (230, 20, 30)
+        PF.write(self.d / "a.jpg", a)
+        self.assertLess(np.abs(PF.read(self.d / "a.jpg")[0][..., :3].astype(int) - a).max(), 40)
+
 
 if __name__ == "__main__":
     unittest.main()

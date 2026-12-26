@@ -25,7 +25,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import tempfile
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -41,7 +40,7 @@ from ..room import free as _free
 from . import picfile as PF
 
 RECORD = "_拡大の記録.json"
-VERSION = 6               # 6: kirei reads the blur in three ways, kukkiri; 5: numbered pictures are frames of one film; 4: kirei tells coloured detail from blots; 3: auto and the diagnosis; 2: a veil keeps its thinness (drawing.outline_up); what an older one made is made again
+VERSION = 7               # 7: deep grey pictures keep their brightness, colours of a JPEG are written whole; 6: kirei reads the blur in three ways, kukkiri; 5: numbered pictures are frames of one film; 4: kirei tells coloured detail from blots; 3: auto and the diagnosis; 2: a veil keeps its thinness (drawing.outline_up); what an older one made is made again
 METHODS = ("auto", "kirei", "kukkiri", "split", "mend", "layers", "drawn")
 REDRAWN = ("kirei", "kukkiri")       # 傷みを自分で読んで、絵ぜんたいを描き上げる方法
 BOKEH = ("直す", "残す")
@@ -52,7 +51,7 @@ MOST = 8.0
 NEEDS = 2400           # bytes a px of the original, at twice its size (split: 10.3 GB for five of 772×1205)
 NUMBER = re.compile(r"(.*?)(\d+)(\D*)$")      # 名前の、いちばん後ろの番号
 AFTER = 24             # コマ：連番の途中だけを作り直す時に、続きを見るために余分に読む数
-KEPT = {"name", "sha", "settings", "from", "size", "db", "deep", "made", "seconds", "same_as", "kept", "cut", "drawn", "frames"}      # 記録のうち、その絵だけの事
+KEPT = {"name", "sha", "settings", "from", "size", "db", "deep", "made", "seconds", "same_as", "same_file", "kept", "cut", "drawn", "frames"}      # 記録のうち、その絵だけの事
 
 
 class FolderError(ValueError):
@@ -270,10 +269,10 @@ def _inside(a: Path, b: Path) -> bool:
     return a == b or b in a.parents
 
 
-def _write_record(out: Path, record: dict) -> None:
-    tmp = out / (RECORD + ".part")
+def _write_record(out: Path, record: dict, name: str = RECORD) -> None:
+    tmp = out / (name + ".part")
     tmp.write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
-    os.replace(tmp, out / RECORD)
+    os.replace(tmp, out / name)
 
 
 def _ready(cache: str, threads: int) -> None:
@@ -287,13 +286,21 @@ def _make(src: str, dst: str, scale: float | None, height: int | None, how: dict
     t0 = time.monotonic()
     rgba, info = PF.read(src)
     big, told = one(rgba, height / rgba.shape[0] if height else (scale or 2.0), **how)
+    return _said(rgba, big, info, dst, {**told, **_put(src, dst, rgba, big, info)}, t0)
+
+
+def _put(src, dst, rgba, big, info) -> dict:
+    """できた絵を書く。元から 1 画素も変わらなければ、元のファイルをそのまま写す（JPEG は、書き直すたびに傷むので）"""
+    if Path(src).suffix.lower() == Path(dst).suffix.lower() and big.shape == rgba.shape and np.array_equal(big, rgba):
+        PF.copy(src, dst)
+        return {"same_file": True}
     PF.write(dst, big, info)
-    return _said(rgba, big, info, dst, told, t0)
+    return {}
 
 
 def _said(rgba, big, info, dst, told: dict, t0: float) -> dict:
     return {"from": [rgba.shape[1], rgba.shape[0]], "size": [big.shape[1], big.shape[0]], **told, "db": closeness(rgba, big, told.get("way") == "色数のまま"),
-            **({"deep": True} if info.deep else {}), "made": _sha(Path(dst)), "seconds": round(time.monotonic() - t0, 1)}
+            **({"deep": True} if info.deep and not told.get("same_file") else {}), "made": _sha(Path(dst)), "seconds": round(time.monotonic() - t0, 1)}
 
 
 def _place_in_row(place: Path, src: Path) -> tuple | None:
@@ -348,11 +355,11 @@ def _follow(row: list, made: dict, k: float, jobs: int | None, how: dict, good, 
                         cut = told["cut"], name           # カットは、その初めの絵の名前で呼ぶ
                     if name not in made:
                         if same[0] is big and same[1] == info:                   # 前のコマから、何も変わっていない
-                            dst.parent.mkdir(parents=True, exist_ok=True)
-                            shutil.copyfile(same[2], dst)
+                            PF.copy(same[2], dst)
+                            put = {}
                         else:
-                            PF.write(dst, big, info)
-                        good(name, {"sha": sha, **_said(pic, big, info, dst, {**told, "cut": cut[1]}, t0)})
+                            put = _put(src, dst, pic, big, info)
+                        good(name, {"sha": sha, **_said(pic, big, info, dst, {**told, **put, "cut": cut[1]}, t0)})
                         same, t0 = (big, info, dst), time.monotonic()
                     if name == row[last][0]:
                         break
@@ -484,8 +491,7 @@ def _run(items, out, scale: float | None = 2.0, height: int | None = None, metho
         if like not in rows:
             bad(name, src, FolderError(f"同じ絵の {like} ができませんでした"))
             continue
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(out / like, dst)
+        PF.copy(out / like, dst)
         good(name, {**record["pictures"][like], "same_as": like, "seconds": 0.0})
     failed.sort(key=lambda f: f["name"])
     rows = [rows[k] for k in sorted(rows)]

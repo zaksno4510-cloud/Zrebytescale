@@ -1,24 +1,12 @@
 # 元：長編制作デスク v2.14 anime/splitup.py（Apache-2.0、同じ作者）。要る所だけを写した。
-"""Enlarge with the lines and the fills apart: our own lines, our own fills (Real-ESRGAN's by choice), then
-checked against the original's colours (線と面で分ける拡大, 2026-12-07, ユーザー「線と面で分ける拡大」; the fills
-our own by default from 12-07, ユーザー「自作アップスケーラーの強化をしようって話だから Real-ESRGAN 動かす必要なくない？」).
-
-    python -m anime split-up <絵 …> -o <フォルダ> [--scale 2 | --size 1920x1080] [--colour layers|esrgan|lanczos]
-                             [--no-repair] [--no-thin] [--no-gradation] [--no-border] [--no-soft-borders]
-                             [--sheet 比べ.jpg]
-
-The comparison of 12-07 (a manga page, 6 panels): Real-ESRGAN was the sharpest (550) but furthest from the
-original (30.8 dB) — it draws the lines again in its own way; the engine's "layers" kept to the original
-(37.6 dB) with crisp lines (414). So each does what it is good at:
+"""Enlarge with the lines and the fills apart: our own lines, our own fills, then checked against the original's
+colours (線と面で分ける拡大, 2026-12-07, ユーザー「線と面で分ける拡大」). folder の --method split と、auto の中で使う。
 
   1. lines    layered.take_apart reads the ink (how much of each pixel is line, its colour) and the colour with
               the lines taken out; render_layers draws the lines again at the new size, cut at half their peak,
               fitted back to the original's amount of ink (layered's steps 1, 5)
   2. fills    the colour with the lines taken out, enlarged by the layers (smooth, its hard borders drawn
-              sharp: our own, the default). --colour esrgan: by Real-ESRGAN (ComfyUI) instead, its fine detail
-              on our own broad colour; it never sees a line, but in soft places it draws strands and blots the
-              original has not (12-07: a page 2×, own 39.4 dB in 25 s, Real-ESRGAN 36.9 dB in 146 s, sharper
-              833 against 683). With no ComfyUI our own is used and the report says so. Then the gradations
+              sharp). Then the gradations
               (gradation.py): places holding only the original's 8-bit steps are drawn again by their rate of
               change, places the fills made up are brought back; --no-gradation leaves the fills as made
   3. joined   fills × (1 − ink) + ink colour × ink; the outline from layers. Before joining, the thin lines

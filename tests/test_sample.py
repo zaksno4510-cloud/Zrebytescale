@@ -114,9 +114,18 @@ def test_the_command_writes_the_part_and_says_it_was_drawn_from_a_sample(tmp_pat
     assert (tmp_path / "空.png").read_bytes() == before and not (tmp_path / "だめ.png").exists()
 
 
-@pytest.mark.parametrize("name", ["a.png", "a.jpg", "a.tif"])
+@pytest.mark.parametrize("name", ["a.png", "a.jpg", "a.tif", "a.webp", "a.tga"])
 def test_the_note_is_kept_in_every_kind_of_file(tmp_path, name):
     a = rgba(np.uint8(np.arange(48 * 48 * 3).reshape(48, 48, 3) % 251))
     PF.write(tmp_path / name, a, PF.Info(note=SM.NOTE))
     assert SM.NOTE.encode("utf-8") in (tmp_path / name).read_bytes()
     assert PF.read(tmp_path / name)[0].shape == a.shape
+
+
+def test_a_file_that_cannot_hold_the_note_is_refused(tmp_path, capsys):
+    a = rgba(np.full((8, 8, 3), 90, np.uint8))
+    with pytest.raises(PF.PicFileError, match="説明を書き込めません"):
+        PF.write(tmp_path / "a.bmp", a, PF.Info(note=SM.NOTE))
+    PF.write(tmp_path / "a.png", a)
+    assert main(["sample", str(tmp_path / "a.png"), "--box", "1,1,5,5", "--with", str(tmp_path / "a.png"), "-o", str(tmp_path / "b.bmp")]) == 2
+    assert "png・tga・tif" in capsys.readouterr().out and not list(tmp_path.glob("*.bmp"))

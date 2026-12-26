@@ -10,6 +10,7 @@
   3. 書体を選ぶ   いちばんよく重なった書体を使う（指定が無ければ、この計算機に入っている書体から）
   4. 色           字の形が決まれば、紙とインクの色は最小二乗で決まる（細い線で薄まっていても、元の濃さが分かる）
   5. 置く         元の字を紙の色で消して、頼まれた大きさの細かさで描く
+透明な絵（字だけのセルなど）は、色に透明度を掛けた 4 色ぶんの絵として、同じことをする（紙が「透明」、インクが「不透明な色」になる）。
 合い具合（0〜1）が低い時は、字が違うか、近い書体が無い。その時は知らせる。
 """
 from __future__ import annotations
@@ -177,10 +178,16 @@ def _seen(line, at, size, blur, only=None):
 
 # ---- 合わせる
 
+def _solid(rgba) -> np.ndarray:
+    """色に透明度を掛けた、4 色ぶんの絵（0〜255）"""
+    q = np.float32(rgba)
+    return np.dstack([q[..., :3] * (q[..., 3:] / 255), q[..., 3]])
+
+
 def two_colours(pic: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """(紙の色, インクの色)：紙は、いちばん多い色"""
-    q = np.float32(pic).reshape(-1, 3)
-    y = q @ LUMA
+    q = np.float32(pic).reshape(-1, pic.shape[2])
+    y = q @ LUMA if q.shape[1] == 3 else (q[:, :3] @ LUMA + q[:, 3]) / 2           # 透明 0、不透明な黒 127、不透明な白 255
     n, e = np.histogram(y, 32, (0, 256))
     n = np.convolve(n, (.5, 1, .5), "same")
     i = int(n.argmax())
@@ -277,14 +284,14 @@ def _nudge(g, line, blur):
 
 
 def fit(pic: np.ndarray, box, text: str, fonts, blur: float, tall: bool | None = None) -> Line:
-    """枠 box（左, 上, 幅, 高さ。px）の中の 1 行に、text を合わせる。pic：RGB"""
+    """枠 box（左, 上, 幅, 高さ。px）の中の 1 行に、text を合わせる。pic：RGB か、_solid の 4 色ぶん"""
     return fits(pic, box, text, fonts, blur, tall)[0][1]
 
 
 def fits(pic, box, text, fonts, blur, tall=None, also=()) -> list[tuple[float, Line]]:
     """くわしく合わせた書体の、良い順の [(良さ, 行)]。also：必ず合わせてみる書体"""
     x, y, w, h = (int(q) for q in box)
-    part = np.float32(pic[y:y + h, x:x + w, :3])
+    part = np.float32(pic[y:y + h, x:x + w])
     less = max(1., min(w, h) / (1.5 * WORK))                             # 大きな字は、縮めてから合わせる
     if less > 1.2:
         part = cv2.resize(part, (max(1, round(w / less)), max(1, round(h / less))), interpolation=cv2.INTER_AREA)
@@ -345,7 +352,7 @@ def _depth(paper, ink) -> tuple[float, bool]:
     """(紙の色から、出せる限りの濃さまでの、どこまで来ているか（1 をこえたら、ありえない濃さ）, 無彩色か)"""
     d = ink - paper
     room = np.where(d < 0, paper, 255 - paper)
-    return float((np.abs(d) / np.maximum(room, 24))[np.abs(d) > .3 * np.abs(d).max()].max()), float(np.ptp(np.clip(ink, 0, 255))) < 45
+    return float((np.abs(d) / np.maximum(room, 24))[np.abs(d) > .3 * np.abs(d).max()].max()), float(np.ptp(np.clip(ink[:3], 0, 255))) < 45
 
 
 def _colour(part, g, line, paper, blur) -> tuple[float, Line]:
@@ -368,6 +375,8 @@ def _colour(part, g, line, paper, blur) -> tuple[float, Line]:
             break
     good, line.weight, line.fit = best[:3]
     line.paper, line.ink = np.float32(best[3]), np.float32(np.clip(best[4], 0, 255))
+    if len(line.ink) == 4:                                                 # 透明度を掛けた色は、透明度をこえない
+        line.ink[:3] = np.minimum(line.ink[:3], line.ink[3])
     return good, line
 
 
@@ -376,7 +385,7 @@ def split(pic: np.ndarray, box, n: int, tall: bool) -> list[tuple[int, int, int,
     x, y, w, h = (int(q) for q in box)
     if n == 1:
         return [(x, y, w, h)]
-    part = np.float32(pic[y:y + h, x:x + w, :3])
+    part = np.float32(pic[y:y + h, x:x + w])
     g = np.clip(_share(part, *two_colours(part)), 0, 1).sum(0 if tall else 1)
     long, at = len(g), [0]
     for i in range(1, n):
@@ -424,7 +433,7 @@ def _under(part, clear, paper):
 
 
 def draw(X: np.ndarray, line: Line, k: float, blur: float) -> np.ndarray:
-    """k 倍にした絵 X（RGB）の、元の字を紙の色で消して、描き直す"""
+    """k 倍にした絵 X（RGBA）の、元の字を紙の色で消して、描き直す。透明な所のある枠（色が 4 つの行）では、透明度も描き直す"""
     size = line.p[2:4]
     long = (float(_steps(*line.font, line.text, line.tall)[-1]) * line.p[4] + 1.6) * float(size.max())
     pad = 1.2 * size.max() + long * .2 + 4 * blur
@@ -437,7 +446,8 @@ def draw(X: np.ndarray, line: Line, k: float, blur: float) -> np.ndarray:
     l, t, r, d = (int(round(q * k)) for q in (*a, *b))                   # noqa: E741
     box, em = ((r - l) / k, (d - t) / k), int(np.clip(2 * size.max() * k, EM, 512))
     new = cv2.resize(ink_of(line, a, box, k * 4, em), (r - l, d - t), interpolation=cv2.INTER_AREA)
-    out, part = X.copy(), np.float32(X[t:d, l:r, :3])
+    out, clear = X.copy(), len(line.paper) == 4
+    part = _solid(X[t:d, l:r]) if clear else np.float32(X[t:d, l:r, :3])
     axis = line.ink - line.paper
     s = ((part - line.paper) * axis).sum(2) / max(float((axis * axis).sum()), 1.)
     mine = np.clip(1.6 - np.linalg.norm(part - line.paper - s[..., None] * axis, axis=2) / 30, 0, 1)                           # 紙とインクの間の色だけを消す（となりの線や絵は残す）
@@ -448,7 +458,10 @@ def draw(X: np.ndarray, line: Line, k: float, blur: float) -> np.ndarray:
     e = (np.maximum(band, haze * np.clip(2 - np.abs(s) / .15, 0, 1)) * mine)[..., None]
     part = part + (under - part) * e
     part = part + (line.ink - part) * new[..., None]
-    out[t:d, l:r, :3] = np.clip(np.rint(part), 0, 255).astype(X.dtype)
+    if clear:
+        a = np.clip(part[..., 3:], 0, 255)
+        part = np.dstack([np.where(a >= .5, part[..., :3] * 255 / np.maximum(a, .5), X[t:d, l:r, :3]), a])
+    out[t:d, l:r, :part.shape[2]] = np.clip(np.rint(part), 0, 255).astype(X.dtype)
     return out
 
 
@@ -488,9 +501,16 @@ def redraw(rgba: np.ndarray, spots, k: float = 1., method: str | None = None, fo
         raise RetypeError(f"--method は {'・'.join(METHODS)} です")
     if not spots:
         raise RetypeError("--box と --text で、描き直す所と正しい字を指定してください")
-    pic, fonts, lines, spread = rgba[..., :3], fonts_in(font), [], []
+    fonts, lines, spread = fonts_in(font), [], []
     for box, text in spots:
-        blur = read(np.float32(_near(pic, box))).blur                                 # 字のぼけは、字のまわりだけから読む（絵のほかの所は、くっきりしていることがある）
+        pic = rgba[..., :3]
+        seen = _near(rgba, box)
+        if (seen[..., 3] < 255).any():                                                # 透明な絵：ぼけは、濃さの違う紙に載せて読む
+            pic = _solid(rgba)
+            y = _near(pic, box)
+            dark = float((y[..., :3] @ LUMA).sum()) < .5 * float(y[..., 3].sum())
+            seen = y[..., :3] + (255 - y[..., 3:]) * dark
+        blur = read(np.float32(seen[..., :3])).blur                                   # 字のぼけは、字のまわりだけから読む（絵のほかの所は、くっきりしていることがある）
         rows = [q for q in text.replace("\\n", "|").replace("\n", "|").split("|") if q.strip()]
         if not rows:
             raise RetypeError("--text が空です")

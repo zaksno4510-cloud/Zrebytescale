@@ -590,6 +590,8 @@ def run_cli(a) -> int:
     try:
         if a.out.exists() and a.out.resolve() in [q.resolve() for q in (a.item, *a.sample)]:
             raise SampleError("出力が元の絵と同じです。別の名前にしてください")
+        if a.out.suffix.lower() not in PF.NOTED:
+            raise SampleError(f"-o は {'・'.join(s[1:] for s in PF.NOTED)} のどれかにしてください（見本で描いたことを、絵のファイルに書き込みます）")
         rgba, info = PF.read(a.item)
         shapes = [shape_of(PF.read(q)[0], q.stem) for q in a.sample]
         if a.size and len(a.size) not in (1, len(shapes)):

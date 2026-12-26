@@ -118,6 +118,27 @@ def test_the_command_makes_one_or_all(tmp_path):
     assert main(["stack", str(d / "a8.png"), "-o", str(tmp_path / "x.png")]) == 2
 
 
+def test_only_what_changed_is_made_again(tmp_path):
+    """--all をもう一度：何も変わらなければそのまま、設定や、重ねる絵のどれかが変われば作り直す"""
+    from PIL import Image
+    d, out = tmp_path / "in", tmp_path / "out"
+    d.mkdir()
+    for i, f in enumerate(shots()[0]):
+        Image.fromarray(f[:40, :40]).save(d / f"{i}.png")
+    go = lambda **how: [r["name"] for r in FR.run([d], out, whole=True, near=1, say=lambda *_: None, **{"draw": False, **how})["rows"] if not r.get("kept")]      # noqa: E731
+    every = [f"{i}.png" for i in range(6)]
+    assert go() == every and go() == []
+    made = (out / "2.png").read_bytes()
+    assert go(noise=30.) == every and (out / "2.png").read_bytes() != made
+    assert go(noise=30., k=3) == every and Image.open(out / "2.png").size == (120, 120)
+    Image.fromarray(shots()[0][0][8:48, 8:48]).save(d / "4.png")                              # 1 枚だけ差し替え：その絵を使う、前後の絵も
+    assert go(noise=30., k=3) == ["3.png", "4.png", "5.png"]
+    (out / "1.png").write_bytes(b"")                                                          # 途中で壊れた絵
+    assert go(noise=30., k=3) == ["1.png"] and go(noise=30., k=3, again=True) == every
+    (out / FR.RECORD).write_text("[]", encoding="utf-8")                                      # 前の版の記録
+    assert go(noise=30., k=3) == every
+
+
 @pytest.mark.parametrize("draw", [False, True])
 def test_near_things_that_move_more_than_far_ones_are_still_laid_together(draw):
     """視差：下（手前）ほど大きくずれる連番。絵ぜんたいで一つの動きでは合わない"""
