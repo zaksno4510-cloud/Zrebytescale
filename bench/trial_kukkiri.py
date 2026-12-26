@@ -1,6 +1,6 @@
 """「くっきり」の試作（作りかけ）。まだどの命令からも使っていない。本体に入れる時に、書き直す。
 
-    python bench/trial_kukkiri.py 絵.png 出力.png          縦横 4 倍の絵を書く（出力_塗り.png・出力_線.png も）
+    python bench/trial_kukkiri.py 絵.png 出力.png [--small]          縦横 4 倍の絵を書く（出力_塗り.png・出力_線.png も）
 
   1. ぼけを取る      kirei で直した絵から始めて、4 倍の細かさで、平らな塗りと切り立った境になるように解く（solve4）
   2. 下地            境の途中の色を、両側のどちらかへ寄せ切る。ぼかして縮めると入力に戻るように、外れを足しては寄せ直す（ground）
@@ -9,9 +9,13 @@
   5. 線を引く        インクの量はそのままに、細く濃く引く（brush）。縮めて入力と比べ、位置と量を直す（tune）
   6. 歯止め          それでも入力と食い違う所は、下地に戻す（back）。鼻やほくろのような小さな印が消えない
 
-結果（2026-12-26）：線を引き直す向きは採らない。わざとぼかした大きな顔では良く見えたが、もともと小さい人物の絵では、髪に黒い線が増え、瞳の形が
-崩れた。輪郭に線を足して 1〜2 段濃い色で埋める試しも、顔では同じように崩れた。人物は「きれい」のまま。境を立てる所（crisp・miss）だけは、
-ぼけた背景を直すのに使える（trial_haikei.py）
+  7. きれいへ戻す    細かすぎて読み違えた所（小さな目など）は、「きれい」の絵に戻す（safe）
+
+結果（2026-12-26）：
+  - 目の幅がおよそ 17 px より大きい絵では、崩れず、「きれい」より線がなめらかで、面のざらつきも少ない（もともとの絵 3 枚を、0.34〜1 倍で試した）
+  - 目の幅がおよそ 15 px より小さく、髪の線が詰まった絵（2 枚）では、瞳が四角く崩れ、髪に黒い線が増えた。線を淡くして（small=True）、
+    safe で戻すと、崩れない
+  - 輪郭に「無かった線」を足して、1〜2 段濃い色で埋める試しは、物には効くが、顔では崩れるので採らない
 """
 import sys
 import time
@@ -226,13 +230,19 @@ def back(o,H,r,lo=7,hi=16):
     """食い違う所だけ、下地に戻す"""
     a=cv2.GaussianBlur(np.abs(r).max(2),(0,0),.8); w=cv2.dilate(np.clip((a-lo)/(hi-lo),0,1),np.ones((3,3),np.uint8)); w=np.clip(cv2.resize(cv2.GaussianBlur(w,(0,0),.7),o.shape[1::-1],interpolation=cv2.INTER_CUBIC),0,1)[...,None]; return o*(1-w)+H*w,w[...,0]
 
-def kukkiri(rgb):
-    """RGB（uint8）→ (縦横 4 倍の絵, 塗り, (線の濃さ, 線の色))"""
-    h,w=rgb.shape[:2]; a=np.dstack([rgb,np.full((h,w),255,np.uint8)]); way=K.decide(a); f=np.float32(rgb)
+def safe(out,kirei,f,dirt,lo=2.5,hi=7.):
+    """入力との食い違いが「きれい」より大きい所だけ、「きれい」に戻す"""
+    a=np.abs(miss(out,f,dirt)).max(2)-.6*np.abs(miss(kirei,f,dirt)).max(2); w=np.clip((cv2.GaussianBlur(np.maximum(a,0),(0,0),1.)-lo)/(hi-lo),0,1); w=cv2.GaussianBlur(cv2.dilate(w,cv2.getStructuringElement(cv2.MORPH_ELLIPSE,(5,5))),(0,0),1.2); w=np.clip(cv2.resize(w,out.shape[1::-1],interpolation=cv2.INTER_CUBIC),0,1)[...,None]; return out*(1-w)+kirei*w
+
+def kukkiri(rgb,small=False):
+    """RGB（uint8）→ (縦横 4 倍の絵, 塗り, (線の濃さ, 線の色))。small：目や髪が細かい、小さい人物の絵（線を淡く、少なく）"""
+    global DARKER,SEEN
+    DARKER,SEEN=(1.35,(12.,30.)) if small else (2.1,(5.,12.)); h,w=rgb.shape[:2]; a=np.dstack([rgb,np.full((h,w),255,np.uint8)]); way=K.decide(a); f=np.float32(rgb); true=way.dirt.over
+    if small: way.dirt.over=0.
     if way.stretched>1: f=K._less(f,way.stretched); h,w=f.shape[:2]; a=np.dstack([np.uint8(np.clip(np.rint(f),0,255)),np.full((h,w),255,np.uint8)])
     d=way.dirt; b=np.float32(K.enlarge(a,(w*4,h*4),way=K.Way(d,1.,way.cel,way.ends))[0][...,:3]); e=16; pad=lambda q,k:cv2.copyMakeBorder(q,e*k,e*k,e*k,e*k,cv2.BORDER_REFLECT)
-    X=solve4(pad(f,1),d,pad(b,4))[e*4:-e*4,e*4:-e*4]; H=ground(X,f,d); base,out,line=redraw(X,4,ends=np.quantile(X@LUMA,(.002,.998)),ground=H,say=False,check=(lambda q:miss(q,f,d),(d.blur**2+1/12)**.5)); return back(out,H,miss(out,f,d))[0],base,line
+    X=solve4(pad(f,1),d,pad(b,4))[e*4:-e*4,e*4:-e*4]; H=ground(X,f,d); base,out,line=redraw(X,4,ends=np.quantile(X@LUMA,(.002,.998)),ground=H,say=False,check=(lambda q:miss(q,f,d),(d.blur**2+1/12)**.5)); out=back(out,H,miss(out,f,d))[0]; d.over=true; return safe(out,b,f,d),base,line
 
 if __name__=="__main__":
-    src,dst=Path(sys.argv[1]),Path(sys.argv[2]); t=time.time(); out,base,(line,tint)=kukkiri(np.asarray(Image.open(src).convert("RGB"))); put=lambda a:np.uint8(np.clip(np.rint(a),0,255))
+    src,dst=Path(sys.argv[1]),Path(sys.argv[2]); t=time.time(); out,base,(line,tint)=kukkiri(np.asarray(Image.open(src).convert("RGB")),"--small" in sys.argv); put=lambda a:np.uint8(np.clip(np.rint(a),0,255))
     Image.fromarray(put(out)).save(dst); Image.fromarray(put(base)).save(dst.with_name(dst.stem+"_塗り.png")); Image.fromarray(np.dstack([put(tint),put(line*255)])).save(dst.with_name(dst.stem+"_線.png")); print(f"{dst} {out.shape[1]}×{out.shape[0]} px {time.time()-t:.1f} 秒")
