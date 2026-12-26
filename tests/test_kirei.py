@@ -114,6 +114,14 @@ def test_bled_colours_come_back_to_the_lines(big):
     assert CL.read(np.float32(spoiled(big, .5, 0, .5))).bleed < .9                 # にじんでいない絵を、にじんでいると読まない
 
 
+def test_lines_solved_harder_do_not_spoil_the_colours(big):
+    """線のそばだけの、二度目の解き直しは、明るさを答えに近づける。色は、少なくとも悪くしない"""
+    f, T = np.float32(spoiled(big, 1., noise=1.)), CL.ycc(np.float32(made(big, 2)))
+    dirt = CL.read(f)
+    off = [((CL.ycc(X) - T) ** 2)[16:-16, 16:-16].mean((0, 1)) for X in (CL.solve(f, dirt), CL.firmer(f, dirt, CL.solve(f, dirt)))]
+    assert off[1][0] < .9 * off[0][0] and off[1][1:].sum() < 1.02 * off[0][1:].sum()
+
+
 def test_same_size_only_mends(big):
     f, T = spoiled(big, .8), made(big, 1)
     X, _ = KR.enlarge(rgba(f), (112, 112))

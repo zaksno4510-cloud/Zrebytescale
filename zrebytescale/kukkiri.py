@@ -5,6 +5,7 @@
   - こみ入った所・小さな顔・字  線を読み違えると形が崩れるので、「きれい」の絵のまま
   - 最初からぼけている背景     線は足さず、ぼけだけを取る（faraway）
 引き直した後に、ぼかして縮めて入力と比べ、食い違う所は「きれい」の絵に戻す。鼻やほくろのような小さな印が消えたり、無い物が増えたりしない。
+もとの絵に線の無い輪郭へ、線を足すことはしない（物には効くが、顔では崩れる）。
 入力の 4 倍の細かさで描いてから、頼まれた大きさにする。絵の外の物（学習済みのモデルや、ほかの絵）は使わない。
 """
 from __future__ import annotations
@@ -23,7 +24,7 @@ from .inking import missed, ramp, stand
 from .strokes import redraw
 
 K, EDGE, FADE = 4, 24, 4                 # 描く細かさ（入力の何倍か）。入力の px：升のまわりに付けて後で落とす分、となりの升と混ぜる幅の半分
-STEPS, POWER, QUIET = (.012, .064, .3), .4, .8                           # 解き方：面をより平らに、境をより切り立たせる
+STEPS, POWER = (.012, .064, .3), .4                                      # 解き方：面をより平らに、境をより切り立たせる
 SLIM = 1.2                               # 入力の px：ふつうの線の太さ。ぼけてどれだけ薄くなったかを、これで見積もる
 DARKEST = 1.6                            # 見えている線を、何倍の濃さまで集めるかの上限。2 倍では、線の色みが消えて、黒く硬くなる
 OFF, AGAIN = (7., 16.), (2.5, 7.)        # 0〜255：入力との食い違いがこの範囲をこえた所は、下地へ・「きれい」へ戻す（間は、なだらかに混ぜる）
@@ -86,7 +87,7 @@ def _worse(o, b, p, dirt):
 
 def piece(p: np.ndarray, b: np.ndarray, dirt: Dirt, ink: float) -> tuple[np.ndarray, np.ndarray]:
     """升ひとつ。p：入力、b：「きれい」で K 倍に描いた絵 → (引き直した絵, 「きれい」に戻した方がよい所 0〜1)"""
-    X = solve(p, dirt, K, start=b, steps=STEPS, turns=1, quiet=QUIET, power=POWER)
+    X = solve(p, dirt, K, start=b, steps=STEPS, turns=1, power=POWER)
     H, blur = stand(X, p, dirt), (dirt.blur ** 2 + 1 / 12) ** .5
     base, line, tint, near = redraw(X, H, K, ink, darker(dirt.blur), blur, lambda q: missed(q, p, dirt))
     o = base + (tint - base) * line[..., None]

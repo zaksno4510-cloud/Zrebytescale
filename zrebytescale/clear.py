@@ -572,11 +572,11 @@ class Proof:
         return np.clip(X, np.minimum(s.low, c - s.down), np.maximum(s.high, o + s.up))
 
 
-def solve(pic: np.ndarray, dirt: Dirt, k: int = 2, flat=.1, start: np.ndarray | None = None, steps=STEPS, turns: int = TURNS, quiet: float = QUIET, power: float | None = None) -> np.ndarray:
+def solve(pic: np.ndarray, dirt: Dirt, k: int = 2, flat=.1, start: np.ndarray | None = None, steps=STEPS, turns: int = TURNS, power: float | None = None) -> np.ndarray:
     """k 倍の細かさで、ぼけ・にじみ・まだらを解いた絵（ふちの 16 px ほどは当てにならないので、広めに渡して切る）。
-    flat：面を平らにする強さ（px ごとでもよい）。start：解き始めの絵（無ければ、なめらかに拡大した入力）。quiet：色の雑音の下限。power：小さいほど、面は平らに、境は切り立つ"""
+    flat：面を平らにする強さ（px ごとでもよい）。start：解き始めの絵（無ければ、なめらかに拡大した入力）。power：小さいほど、面は平らに、境は切り立つ"""
     f = ycc(pic)
-    S = Wave(f, k, (dirt.blur, dirt.bleed, dirt.bleed), (dirt.noise, max(dirt.noise * .8, quiet), max(dirt.noise * .8, quiet)), (0, dirt.blots, dirt.blots), dirt.over)
+    S = Wave(f, k, (dirt.blur, dirt.bleed, dirt.bleed), (dirt.noise, max(dirt.noise * .8, QUIET), max(dirt.noise * .8, QUIET)), (0, dirt.blots, dirt.blots), dirt.over)
     X = cv2.resize(f, None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC) if start is None else ycc(start)
     proof = Proof(pic, k, dirt)
     for be in steps:
@@ -593,7 +593,8 @@ def solve(pic: np.ndarray, dirt: Dirt, k: int = 2, flat=.1, start: np.ndarray | 
 
 def firmer(pic: np.ndarray, dirt: Dirt, start: np.ndarray, k: int = 2) -> np.ndarray:
     """二度目。start：一度解いた絵。そこで線や縁のあった所のそばだけ、雑音を測ったまま（dirt.fine）に小さく見込んで、入力にもっと強く合わせて解き直す。
-    面の中は、平らにする強さが前と変わらないので、ざらつかない。ぼけの無い絵では、そのまま返す"""
+    面の中は、平らにする強さが前と変わらないので、ざらつかない。色の雑音は、はじめと同じに見込む（色まで強く合わせると、色の境が答えから離れる）。
+    ぼけの無い絵では、そのまま返す"""
     much, noise = 1 - _fall(dirt.blur, *AGAIN), min(dirt.fine, dirt.noise)
     noise = dirt.noise * (noise / dirt.noise) ** much
     if noise > .95 * dirt.noise:
@@ -601,4 +602,4 @@ def firmer(pic: np.ndarray, dirt: Dirt, start: np.ndarray, k: int = 2) -> np.nda
     g = soft(np.float32(start) @ LUMA, .5 * k)
     g = cv2.dilate(np.hypot(cv2.Sobel(g, cv2.CV_32F, 1, 0), cv2.Sobel(g, cv2.CV_32F, 0, 1)) * (k / 8), np.ones((2 * k + 1,) * 2, np.uint8))
     near = np.clip((soft(g, k) - NEARBY[0]) / (NEARBY[1] - NEARBY[0]), 0, 1)[..., None]
-    return solve(pic, replace(dirt, noise=noise), k, .1 * ((dirt.noise / noise) ** 2 * (1 - near) + near), start, STEPS[1:], 2, noise)
+    return solve(pic, replace(dirt, noise=noise), k, .1 * ((dirt.noise / noise) ** 2 * (1 - near) + near), start, STEPS[1:], 2)
