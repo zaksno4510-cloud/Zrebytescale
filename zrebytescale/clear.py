@@ -31,6 +31,7 @@ HOLD = 3e-4                              # 前の絵に留まる強さ（ごく�
 PROOF = 12.                              # 入力に見える細い跡の、何倍の強さのすじまで許すか
 SPOT, SPECK = 1.6, .8                    # px：色のまだらの、ひとつの広がり。0〜255：これより弱いまだらは、無いのと同じ
 WIDEST = 3.2                             # px：解く色のにじみの上限
+PRESSED = 1.15                           # px：JPEG が色だけに足すにじみ（画質 40〜92 の絵 6 枚で決めた）
 ROUND, ALIKE = 20, (8., 9., 1.2)         # px：まだらをならす広さ。0〜255：同じと見なす明るさ・色の差。px：先に色だけならす幅
 CEL, OWN = (.08, .2), .3                 # 平らな塗りの割合がこれより多い絵（セル塗り・字）は、線の太さぶん、ぼけが OWN px（二乗で引く）大きく読まれる
 
@@ -174,7 +175,7 @@ def read(pic: np.ndarray) -> Dirt:
     blur = np.sqrt(max(blur ** 2 - cel * OWN ** 2, 0))
     blur = float(np.clip(blur + .2 * jpeg, SHARPEST, SOFTEST))                    # ます目の圧縮は、線のまわりに細かい汚れを足すので、ぼけが小さめに出る
     m = _blots(y, (Y[..., 1], Y[..., 2]))
-    bleed = float(np.hypot(blur, max(1.6 * min(m / 2.5, 1), .8 * jpeg)))
+    bleed = float(np.hypot(blur, max(1.6 * min(m / 2.5, 1), PRESSED * min(2 * jpeg, 1))))
     if m < SPECK and jpeg < .3:                                                   # まだらや JPEG の汚れの無い絵なら、色のにじみも直に読める
         got = _bleed_of(Y[..., 1:])
         bleed = max(bleed, min(got, WIDEST)) if got > blur + .3 else bleed

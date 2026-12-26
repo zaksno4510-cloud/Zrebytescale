@@ -109,7 +109,7 @@ def _paint(f, dirt, need, threads, text, told):
         """升ひとつの仕上げ。X：2 倍の細かさの絵 → k 倍"""
         p = _piece(wide, *at)
         X = X if k == 2 else cv2.resize(X, None, fx=k // 2, fy=k // 2, interpolation=cv2.INTER_CUBIC)
-        return IK.finish(X, p, dirt.blur, dirt.noise, ink=ink, glow=glow, rounds=rounds, proof=Proof(p, k, dirt))
+        return IK.finish(X, p, dirt.blur, dirt.noise, dirt.bleed, ink=ink, glow=glow, rounds=rounds, proof=Proof(p, k, dirt))
 
     def pull(start=None, **how):
         """全体を、升ごとに解く"""

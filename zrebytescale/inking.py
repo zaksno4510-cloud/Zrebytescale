@@ -169,16 +169,18 @@ def small(X, k):
     return X if k == 1 else cv2.resize(X, (X.shape[1] // k, X.shape[0] // k), interpolation=cv2.INTER_AREA).reshape(X.shape[0] // k, X.shape[1] // k, -1)
 
 
-def fit(X, pic, blur, noise=0., b=.8):
-    """ぼかして縮めた時の、元の絵とのずれを足し戻す（雑音ぶんは追わない）"""
+def fit(X, pic, blur, noise=0., bleed=None, b=.8):
+    """ぼかして縮めた時の、元の絵とのずれを足し戻す（雑音ぶんは追わない）。色は、色のにじみ bleed で比べる（でないと、にじんだ色へ引き戻す）"""
     k = X.shape[1] // pic.shape[1]
-    r = pic - small(soft(small(X, k // 2), blur * 2), 2)
+    q = ycc(small(X, k // 2))
+    q[..., :1], q[..., 1:] = soft(q[..., :1], blur * 2), soft(q[..., 1:], (blur if bleed is None else bleed) * 2)
+    r = ycc(pic) - small(q, 2)
     if noise > 2:
         r = np.sign(r) * np.maximum(np.abs(r) - noise / 2, 0)
-    return np.clip(X + b * cv2.resize(r, X.shape[1::-1], interpolation=cv2.INTER_CUBIC), 0, 255)
+    return np.clip(X + b * rgb(cv2.resize(r, X.shape[1::-1], interpolation=cv2.INTER_CUBIC)), 0, 255)
 
 
-def finish(X, pic, blur, noise=0., dark=DARK, light=LIGHT, sharp=SHARP, ink=0., glow=255., rounds=ROUNDS, proof: Proof | None = None):
+def finish(X, pic, blur, noise=0., bleed=None, dark=DARK, light=LIGHT, sharp=SHARP, ink=0., glow=255., rounds=ROUNDS, proof: Proof | None = None):
     """X：描く細かさ（入力の k 倍）に広げた、ぼけを解いた絵"""
     s = X.shape[1] / pic.shape[1]
     for i in range(rounds):
@@ -188,5 +190,5 @@ def finish(X, pic, blur, noise=0., dark=DARK, light=LIGHT, sharp=SHARP, ink=0., 
             X = lines(X, F, dark, light, ink, glow)
         if sharp:
             X = shock(X, F, sharp)
-        X = fit(X, pic, blur, noise)
+        X = fit(X, pic, blur, noise, bleed)
     return X if proof is None else np.clip(rgb(proof.cut(ycc(X))), 0, 255)

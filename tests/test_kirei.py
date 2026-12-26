@@ -110,7 +110,7 @@ def test_bled_colours_come_back_to_the_lines(big):
     assert abs(told["bleed"] - 2.25) < .4 and told["blur"] < .8                    # 明るさはそのまま、色だけがにじんでいると読む
     c = lambda a: CL.ycc(np.float32(a[..., :3]))[..., 1:]                                            # noqa: E731
     miss = lambda a: float(((c(a) - c(T)) ** 2).mean())                                              # noqa: E731
-    assert miss(X) < .75 * miss(cv2.resize(f, (224, 224), interpolation=cv2.INTER_CUBIC))
+    assert miss(X) < .45 * miss(cv2.resize(f, (224, 224), interpolation=cv2.INTER_CUBIC))
     assert CL.read(np.float32(spoiled(big, .5, 0, .5))).bleed < .9                 # にじんでいない絵を、にじんでいると読まない
 
 
