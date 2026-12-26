@@ -30,6 +30,7 @@ TURNS, POWER = 3, .4
 HOLD = 3e-4                              # 前の絵に留まる強さ（ごく低い波で、単精度の桁落ちを防ぐ）
 PROOF = 12.                              # 入力に見える細い跡の、何倍の強さのすじまで許すか
 SPOT, SPECK = 1.6, .8                    # px：色のまだらの、ひとつの広がり。0〜255：これより弱いまだらは、無いのと同じ
+EVENLY, OWNED = .83, .47                 # いちばん静かな升と、ふつうの升の、色のむらの比：まだらだけの絵で .83、細かい絵柄だけの絵では .47 まで
 WIDEST = 3.2                             # px：解く色のにじみの上限
 PRESSED = 1.15                           # px：JPEG が色だけに足すにじみ（画質 40〜92 の絵 6 枚で決めた）
 ROUND, ALIKE = 20, (8., 9., 1.2)         # px：まだらをならす広さ。0〜255：同じと見なす明るさ・色の差。px：先に色だけならす幅
@@ -116,7 +117,10 @@ def _blur_of(y, noise):
 
 
 def _blots(y, c) -> float:
-    """色のまだらの大きさ（0〜255）。まだらは絵じゅうにあり、輪郭や模様は一部にしかない。明るさと連れ立って変わる色を引いて、静かな方の升の、静かな 1/4 で読む"""
+    """色のまだらの大きさ（0〜255）。明るさと連れ立って変わる色を引いて、升ごとの、いちばん静かな 1/4 で読む。
+
+    まだらは絵じゅうに同じだけあり、絵の色は場所によって違う。静かな升とふつうの升の差から、絵の色の分を引く。平らな升がそろっていれば、そこでも読む
+    """
     n, near = 24, 9
     h, w = (q // n for q in y.shape)
     if h * w < 9:
@@ -132,17 +136,24 @@ def _blots(y, c) -> float:
         return cv2.blur(np.float32(q), (near, near))
     g, five = soft(y, 1.), np.ones((5, 5), np.uint8)
     g = np.hypot(cv2.Sobel(g, cv2.CV_32F, 1, 0), cv2.Sobel(g, cv2.CV_32F, 0, 1)) / 8
-    calm = np.argpartition(cells(cv2.blur(cv2.dilate(g, five), (5, 5))), n * n // 4, axis=1)[:, :n * n // 4]
-    dy, all_, still = band(y), [], []
+    g = cells(cv2.blur(cv2.dilate(g, five), (5, 5)))
+    calm = np.argpartition(g, n * n // 4, axis=1)[:, :n * n // 4]
+    dy, whole, still = band(y), [], []
     v = mean(dy * dy) + 1.
     for q in c:
         d = band(q)
         e = cells(d - mean(d * dy) / v * dy) ** 2
-        all_.append(np.quantile(np.sqrt(e.mean(1)), .2))
-        still.append(np.quantile(np.sqrt(np.take_along_axis(e, calm, 1).mean(1)), .2))
-    a, b = float(np.mean(all_)), float(np.mean(still))
-    even = np.clip((b / max(a, .1) - .68) / .1, 0, 1)                             # 静かな所にも同じだけあれば、まだら。輪郭のまわりにだけあれば、絵の色
-    return b / .36 * float(np.clip((b - .8) / .3, 0, 1) * even)                   # .36：広がり 1.6 px のまだらが、この読み方で残る割合
+        whole.append(np.sqrt(e.mean(1)))
+        still.append(np.sqrt(np.take_along_axis(e, calm, 1).mean(1)))
+    whole, still = np.mean(whole, 0), np.mean(still, 0)
+    low, b, mid = np.quantile(still, (.05, .2, .5))
+    fine = np.take_along_axis(g, calm, 1).mean(1)                                 # 静かな 1/4 の、絵柄の細かさ
+    even = np.clip((b / max(np.quantile(whole, .2), .1) - .68) / .1, 0, 1)        # 静かな所にも同じだけあれば、まだら。輪郭のまわりにだけあれば、絵の色
+    own = (OWNED * mid) ** 2 + (.15 * np.quantile(fine, .05)) ** 2                # 絵の色の分：升ごとの差と、絵柄の細かさから
+    seen = [(min(b, np.sqrt(max(low ** 2 - own, 0) / (EVENLY ** 2 - OWNED ** 2))), even)]
+    if (fine < 1.1).sum() >= max(6, .08 * len(fine)):
+        seen.append((np.quantile(still[fine < 1.1], .25), 1.))
+    return float(max(b / .36 * np.clip((b - .8) / .3, 0, 1) * e for b, e in seen))        # .36：広がり 1.6 px のまだらが、この読み方で残る割合
 
 
 def _bleed_of(c) -> float:

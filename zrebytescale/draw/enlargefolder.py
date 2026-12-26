@@ -31,10 +31,11 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from ..room import free as _free
 from . import picfile as PF
 
 RECORD = "_拡大の記録.json"
-VERSION = 3               # 3: auto and the diagnosis; 2: a veil keeps its thinness (drawing.outline_up); what an older one made is made again
+VERSION = 4               # 4: kirei tells coloured detail from blots; 3: auto and the diagnosis; 2: a veil keeps its thinness (drawing.outline_up); what an older one made is made again
 METHODS = ("auto", "kirei", "split", "mend", "layers", "drawn")
 LOOK = 30.0            # dB against the original, made small again: below it a person looks
 LOOKS = {"kirei": 20.0}      # きれいは、ぼけた絵ほど大きく変えるのが仕事なので、よほどの時だけ
@@ -191,24 +192,6 @@ def _make(src: str, dst: str, scale: float | None, height: int | None, how: dict
     PF.write(dst, big, info)
     return {"from": [rgba.shape[1], rgba.shape[0]], "size": [big.shape[1], big.shape[0]], **told, "db": closeness(rgba, big, told.get("way") == "色数のまま"),
             **({"deep": True} if info.deep else {}), "made": _sha(Path(dst)), "seconds": round(time.monotonic() - t0, 1)}
-
-
-def _free() -> float:
-    """Bytes of memory free now (what cannot be asked: 8 GB)."""
-    try:
-        if os.name == "nt":
-            import ctypes
-
-            class Status(ctypes.Structure):
-                _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [(n, ctypes.c_ulonglong) for n in "total free page page_free room room_free more".split()]
-            now = Status(length=ctypes.sizeof(Status))
-            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(now)):
-                return float(now.free)
-        else:
-            return float(os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE"))
-    except (AttributeError, OSError, ValueError):
-        pass
-    return 8e9
 
 
 def at_once(jobs: int | None, files) -> int:

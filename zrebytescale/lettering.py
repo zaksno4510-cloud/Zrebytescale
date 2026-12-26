@@ -29,6 +29,8 @@ MANY, SURE = 80, 300                 # 升：これより小さい所は、字�
 EVEN = (3., 1.05, 30.)               # 紙の色：となりの升との差、ひとかたまりの中のばらつき（9 割）の上限。インクの色のばらつきの上限
 BOX = CELL * SPAN
 THICK = (1.7, 1.1)                   # 入力の px：線の太さ（ぼけの分だけ太く見える）がこれをこえる字は、仕上げ（inking）の方がなめらか
+NEARBY = ((8, 3), (24, 3), (96, 2))  # 2 倍の絵の px：濃いインクを探す升と、何升先まで見るか
+BAND, APART = 64, 8                  # 升：いちどに読む帯の高さと、上下に付けて後で落とす分
 TURN = 7.                            # 度：同じインクと見なす、色みの違い
 PUSH = (0, 0, .5, 1., 2., 4., 8.)    # 0 か 1 へ寄せる強さ
 STEPS = (4., 8., 16., 32., 64., 128., 256.)
@@ -96,13 +98,17 @@ def _windows(two, noise):
     n, o = SPAN, SPAN // 2
     if gh < n or gw < n:
         return None
-    Y = two[:gh * CELL, :gw * CELL]
     three = np.ones((3, 3), np.uint8)
-    g = np.maximum(*(np.abs(q).max(2) for q in gaps(two)))
-    flat = cv2.erode(np.uint8(cv2.dilate(np.float32(g), three) < 5 + noise), three)
-    C = np.stack([Y[i::CELL, j::CELL] for i, j in PICK], 2)
+    g, y = np.zeros(two.shape[:2], np.float32), np.zeros((gh * CELL, gw * CELL), np.float32)
+    for i, v in enumerate(LUMA):                                         # 色の面ごとに（絵全体の写しを、いくつも作らない）
+        q = np.float32(two[..., i])
+        for side in (1, 0):
+            np.maximum(g, np.abs(np.roll(q, -1, side) - q), out=g)
+        y += q[:gh * CELL, :gw * CELL] * v
+    flat = cv2.erode(np.uint8(cv2.dilate(g, three) < 5 + noise), three)
+    C = np.stack([np.float32(two[:gh * CELL, :gw * CELL][i::CELL, j::CELL]) for i, j in PICK], 2)
     F = np.stack([flat[:gh * CELL, :gw * CELL][i::CELL, j::CELL] for i, j in PICK], 2)
-    y, box = np.float32(Y @ LUMA), np.ones((n * CELL, n * CELL), np.uint8)
+    box = np.ones((n * CELL, n * CELL), np.uint8)
     far = _mean(cv2.dilate(y, box) - cv2.erode(y, box), gh, gw)[o:gh - o, o:gw - o]            # 明暗の差が無い窓は、見ない
     calm = cv2.blur(np.float32(F.mean(2)), (n, n))[o:gh - o, o:gw - o]
     may = (far > CONTRAST * .35) & (calm > .1)
@@ -161,16 +167,30 @@ def _strong(m, col, c):
     return np.take_along_axis(k, i, 2), np.take_along_axis(cut(col), i[..., None], 2)
 
 
-def _ink(paper, D, at, con, plate, blur):
+def _darkest(X, r):
+    """X（絵の一部）の、升（8・24・96 px）ごとの、差のいちばん強い色：(暗い側, 明るい側)。それぞれ {升: _strong の答え}"""
+    e, rows = int(r) + 1, {}
+    for s in range(0, len(X), 4 * NEARBY[-1][0]):                        # 帯は、どの升でも割り切れる高さ
+        lo, n = max(s - e, 0), min(4 * NEARBY[-1][0], len(X) - s)
+        hi_, lo_ = (v[s - lo:s - lo + n] for v in _plates(np.float32(X[lo:s + n + e]), r))
+        con = np.linalg.norm(hi_ - lo_, axis=2)
+        for c, _ in NEARBY:
+            if min(X.shape[:2]) >= c:
+                for side, col in ((0, lo_), (1, hi_)):
+                    rows.setdefault((side, c), []).append(_strong(con, col, c))
+    return [{c: tuple(np.concatenate(v) for v in zip(*rows[side, c])) for c, _ in NEARBY if (side, c) in rows} for side in (0, 1)]
+
+
+def _ink(paper, D, at, strong, blur):
     """細い字で薄まったインクを、何倍濃くすれば、近くの同じ色みのいちばん濃いインクになるか。近い所から順に探す"""
     most = 1.2 + 1.3 * blur
     size = np.linalg.norm(D, axis=1) + 1e-6
     u, T = D / size[:, None], np.ones(len(D), np.float32)
-    for c, R in ((8, 3), (24, 3), (96, 2)):
+    for c, R in NEARBY:
         todo = np.flatnonzero(T < 1.12)
-        if not len(todo) or min(con.shape) < c:
+        if not len(todo) or c not in strong:
             break
-        best, ref = _strong(con, plate, c)
+        best, ref = strong[c]
         gh, gw = best.shape[:2]
         cy, cx, t = at[0][todo] // c, at[1][todo] // c, np.ones(len(todo), np.float32)
         for j in range(-R, R + 1):
@@ -222,6 +242,29 @@ def _sheets(P, side, q):
     return out, n
 
 
+def _lines(two, A, B, fa):
+    """升ごとの、(線の占める割合, 線の向きのそろい方, インクの広さ, ふちの長さ)。横長の帯に分けて読む（大きな絵でも、メモリを食わない）"""
+    gh, gw = fa.shape
+    out = [np.empty((gh, gw), np.float32) for _ in range(4)]
+    for s in range(0, gh, BAND):
+        lo, hi = max(s - APART, 0), min(s + BAND + APART, gh)
+        T = np.float32(two[lo * CELL:hi * CELL if hi < gh else None])
+        h, w = T.shape[:2]
+        a, b, up = (_cells(v[lo:hi], h, w, cv2.INTER_NEAREST) for v in (A, B, fa))
+        d, up = a - b, up > .5
+        t = np.clip(((T - b) * d).sum(2) / ((d * d).sum(2) + 1), 0, 1)   # 明るい側の割合
+        ink = np.where(up, 1 - t, t)                                     # 線（面の無い側）
+        cover = cv2.blur(np.float32(ink > .35), (BOX, BOX))
+        q = soft(t, .8)
+        x, y = cv2.Sobel(q, cv2.CV_32F, 1, 0), cv2.Sobel(q, cv2.CV_32F, 0, 1)
+        xx, yy, xy = (cv2.blur(v, (BOX, BOX)) for v in (x * x, y * y, x * y))
+        oneway = np.sqrt((xx - yy) ** 2 + 4 * xy ** 2) / (xx + yy + 1e-4)
+        rim = np.hypot(*(cv2.Sobel(ink, cv2.CV_32F, *v) / 8 for v in ((1, 0), (0, 1))))
+        for v, m in zip(out, (cover, oneway, ink, rim)):
+            v[s:s + BAND] = _mean(m, hi - lo, gw)[s - lo:s - lo + BAND]
+    return out
+
+
 def find(two: np.ndarray, blur: float, noise: float) -> Plan | None:
     """字の並ぶ所（無ければ None）。two：2 倍に解いた絵（RGB、0〜255）"""
     got = _windows(two, min(noise, 3.))
@@ -233,18 +276,7 @@ def find(two: np.ndarray, blur: float, noise: float) -> Plan | None:
     three = np.ones((3, 3), np.uint8)
     q = q & ~(fa & fb)                                                   # 両方の色に面があれば、字ではなく、面の境
     con = np.linalg.norm(A - B, axis=2)
-    a, b, up = _cells(A, h, w, cv2.INTER_NEAREST), _cells(B, h, w, cv2.INTER_NEAREST), _cells(fa, h, w, cv2.INTER_NEAREST) > .5
-    d = a - b
-    t = np.clip(((two - b) * d).sum(2) / ((d * d).sum(2) + 1), 0, 1)     # 明るい側の割合
-    line = np.float32(np.where(up, 1 - t, t) > .35)                      # 線（面の無い側）
-    cover = _mean(cv2.blur(line, (BOX, BOX)), gh, gw)
-    s = soft(t, .8)
-    x, y = cv2.Sobel(s, cv2.CV_32F, 1, 0), cv2.Sobel(s, cv2.CV_32F, 0, 1)
-    xx, yy, xy = (cv2.blur(v, (BOX, BOX)) for v in (x * x, y * y, x * y))
-    oneway = _mean(np.sqrt((xx - yy) ** 2 + 4 * xy ** 2) / (xx + yy + 1e-4), gh, gw)
-    ink = np.where(up, 1 - t, t)
-    long = np.hypot(*(cv2.Sobel(ink, cv2.CV_32F, *v) / 8 for v in ((1, 0), (0, 1))))
-    area, rim = _mean(ink, gh, gw), _mean(long, gh, gw)
+    cover, oneway, area, rim = _lines(two, A, B, fa)
     q = q & (cover > COVER[0]) & (cover < COVER[1]) & (oneway < ONEWAY) & (con > CONTRAST)
     q = cv2.dilate(cv2.morphologyEx(np.uint8(q), cv2.MORPH_OPEN, three), three) > 0
     q = q & (con > 1) & (fa | fb)
@@ -257,13 +289,11 @@ def find(two: np.ndarray, blur: float, noise: float) -> Plan | None:
         return None
     r, c = np.nonzero(q)
     t0, b0, l0, r0 = (max(0, r.min() * CELL - 200), min(h, r.max() * CELL + 200), max(0, c.min() * CELL - 200), min(w, c.max() * CELL + 200))
-    hi, lo = _plates(two[t0:b0, l0:r0], 2 * (1.1 + .4 * blur))
-    plate = np.linalg.norm(hi - lo, axis=2)
-    for side, other, face, col in ((B, A, fb, lo), (A, B, fa, hi)):      # 面の無い側（細い線）の色を、近くの濃いインクへ
+    for side, other, face, strong in zip((B, A), (A, B), (fb, fa), _darkest(two[t0:b0, l0:r0], 2 * (1.1 + .4 * blur))):    # 面の無い側（細い線）の色を、近くの濃いインクへ
         yy, xx = np.nonzero(q & ~face)
         if len(yy):
             D = side[yy, xx] - other[yy, xx]
-            side[yy, xx] = np.clip(other[yy, xx] + D * _ink(other[yy, xx], D, (yy * CELL - t0, xx * CELL - l0), plate, col, blur)[:, None], 0, 255)
+            side[yy, xx] = np.clip(other[yy, xx] + D * _ink(other[yy, xx], D, (yy * CELL - t0, xx * CELL - l0), strong, blur)[:, None], 0, 255)
     size = np.bincount(lab[q], minlength=n)
     wide = np.bincount(lab[q], area[q], n) / np.maximum(np.bincount(lab[q], rim[q], n), 1e-6)                                 # 線の太さ（入力の px）＝ 2 × 広さ ÷ ふちの長さ ÷ 2 倍
     q = q & (wide < THICK[0] + THICK[1] * blur)[lab]

@@ -30,7 +30,9 @@ frames show the same as the original's, `scale` times as many pixels each way.
   drawing is gone or changed, is enlarged as it is now."""
 from __future__ import annotations
 
+import os
 import tempfile
+import threading
 from pathlib import Path
 
 import cv2
@@ -67,9 +69,12 @@ def reading(arr: np.ndarray, method: str, style: str, cache: Path | None = None)
     else:
         ana = analyze(img, style=style)
     cache.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".part.npz")
+    tmp = path.with_suffix(f".{os.getpid()}_{threading.get_ident()}.part.npz")       # 同じ絵の升を、同時に読んでもぶつからない名前
     save_analysis(ana, tmp, img, settings)       # written whole first, so a stopped run leaves no half file
-    tmp.replace(path)
+    try:
+        tmp.replace(path)
+    except OSError:                              # もう一方が、ちょうど同じ物を書いて読んでいる（Windows）
+        tmp.unlink(missing_ok=True)
     READS["read"] += 1
     return ana
 
@@ -88,7 +93,7 @@ def over(size) -> float:
 def shrink(arr: np.ndarray, size) -> np.ndarray:
     """A picture made small to size (w, h) by area, its colour weighted by its alpha (no dark rim from the clear
     outside's colour)."""
-    if arr.ndim != 3 or arr.shape[2] != 4:
+    if arr.ndim != 3 or arr.shape[2] != 4 or (arr.dtype == np.uint8 and (arr[..., 3] == 255).all()):
         return np.clip(cv2.resize(arr, size, interpolation=cv2.INTER_AREA), 0, 255).astype(np.uint8)
     a = arr[..., 3:4].astype(np.float32) / 255
     pre = cv2.resize(np.dstack([arr[..., :3].astype(np.float32) * a, a]), size, interpolation=cv2.INTER_AREA)

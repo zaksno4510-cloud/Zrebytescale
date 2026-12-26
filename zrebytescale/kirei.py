@@ -27,6 +27,7 @@ DIP = .55                                # 縮めて戻した時の外れが、�
 SPOTTED = 1.                             # 色のまだらがこれより強ければ、字の解き直しは使わない
 LEAST = 48                               # px：元の小ささの、短い辺の下限
 KERNELS = (cv2.INTER_CUBIC, cv2.INTER_LINEAR, cv2.INTER_LANCZOS4, cv2.INTER_NEAREST)
+NEAR = .7                                # 16 倍から先は線が何画素もあるので、頼まれた大きさの 7 割まで描けば、残りは引き伸ばすだけで足りる
 ENDS = (.003, .997)                      # この絵のいちばん濃いインク・いちばん明るい所と見なす、明るさの順位
 
 
@@ -88,13 +89,17 @@ def _each(work, h, w, threads):
         cv2.setNumThreads(was)
 
 
-def _piece(padded, t, b, l, r, k=1, edge=EDGE):                  # noqa: E741
-    """まわり edge px を付けた升（padded は、もう edge px 広げてある）"""
-    return padded[t * k:(b + 2 * edge) * k, l * k:(r + 2 * edge) * k]
+def _piece(a, t, b, l, r, k=1, edge=EDGE):                       # noqa: E741
+    """まわりに edge px を付けた升（float32）。a：k 倍の細かさの、絵の全体。絵の外は、折り返した絵"""
+    h, w = a.shape[:2]
+    y0, y1, x0, x1 = (t - edge) * k, (b + edge) * k, (l - edge) * k, (r + edge) * k
+    if min(y0, x0) >= 0 and y1 <= h and x1 <= w:
+        return np.array(a[y0:y1, x0:x1], np.float32)
 
-
-def _wide(a, e):
-    return np.pad(a, ((e, e), (e, e)) + ((0, 0),) * (a.ndim - 2), mode="symmetric")
+    def fold(i, n):
+        i = i % (2 * n)
+        return np.where(i < n, i, 2 * n - 1 - i)
+    return np.array(a[fold(np.arange(y0, y1), h)[:, None], fold(np.arange(x0, x1), w)], np.float32)
 
 
 def _paint(f, dirt, need, threads, text, told):
@@ -102,12 +107,11 @@ def _paint(f, dirt, need, threads, text, told):
     h, w = f.shape[:2]
     again = flat_share(f @ LUMA) > sum(CEL) / 2                  # 線画・セル塗り・字の絵
     f, dirt = even(f, dirt)
-    e, wide = EDGE, _wide(f, EDGE)
-    two = np.empty((2 * h, 2 * w, 3), np.float32)
+    e, two = EDGE, np.empty((2 * h, 2 * w, 3), np.float16)       # 途中の絵は、半分の細かさの小数で持つ（0〜255 で .1 ほどの差。4K の絵でメモリが半分になる）
 
     def drawn(at, X, k, rounds):
         """升ひとつの仕上げ。X：2 倍の細かさの絵 → k 倍"""
-        p = _piece(wide, *at)
+        p = _piece(f, *at)
         X = X if k == 2 else cv2.resize(X, None, fx=k // 2, fy=k // 2, interpolation=cv2.INTER_CUBIC)
         return IK.finish(X, p, dirt.blur, dirt.noise, dirt.bleed, ink=ink, glow=glow, rounds=rounds, proof=Proof(p, k, dirt))
 
@@ -115,34 +119,34 @@ def _paint(f, dirt, need, threads, text, told):
         """全体を、升ごとに解く"""
         def one(at):
             t, b, l, r = at                                      # noqa: E741
-            X = solve(_piece(wide, *at), dirt, start=None if start is None else _piece(start, *at, k=2), **how)
+            X = solve(_piece(f, *at), dirt, start=None if start is None else _piece(start, *at, k=2), **how)
             two[2 * t:2 * b, 2 * l:2 * r] = X[2 * e:-2 * e, 2 * e:-2 * e]
         _each(one, h, w, threads)
-        return [float(q) for q in np.quantile(two[::2, ::2] @ LUMA, ENDS)]
+        return [float(q) for q in np.quantile(np.float32(two[::2, ::2]) @ LUMA, ENDS)]
     if again:
         ink, glow = pull(turns=2)
-        wide2, first = _wide(two, 2 * e), np.empty_like(two)
+        first = np.empty_like(two)
 
         def rough(at):
             t, b, l, r = at                                      # noqa: E741
-            first[2 * t:2 * b, 2 * l:2 * r] = IK.small(drawn(at, _piece(wide2, *at, k=2), 4, 1), 2)[2 * e:-2 * e, 2 * e:-2 * e]
+            first[2 * t:2 * b, 2 * l:2 * r] = IK.small(drawn(at, _piece(two, *at, k=2), 4, 1), 2)[2 * e:-2 * e, 2 * e:-2 * e]
         _each(rough, h, w, threads)
-        ink, glow = pull(_wide(first, 2 * e), steps=STEPS[1:], turns=2)
-        del wide2, first
+        ink, glow = pull(first, steps=STEPS[1:], turns=2)
+        del first
     else:
         ink, glow = pull()
     K = 2 if need <= 1.001 else 4
     plan = lettering.find(two, dirt.blur, dirt.noise) if text and dirt.blots < SPOTTED else None           # 色やざらつきで汚れた絵では、字の形を決めつけない
     if plan is not None:
         told["lettering"] = round(plan.share(), 4)
-    wide2, out = _wide(two, 2 * e), np.empty((K * h, K * w, 3), np.uint8)
+    out = np.empty((K * h, K * w, 3), np.uint8)
 
     def draw(at):
         t, b, l, r = at                                          # noqa: E741
-        half = _piece(wide2, *at, k=2)
+        half = _piece(two, *at, k=2)
         X = drawn(at, half, K, IK.ROUNDS)
         if plan is not None:
-            X = np.clip(lettering.write(X, half, _piece(wide, *at), plan, (2 * (t - e), 2 * (l - e)), dirt), 0, 255)
+            X = np.clip(lettering.write(X, half, _piece(f, *at), plan, (2 * (t - e), 2 * (l - e)), dirt), 0, 255)
         out[K * t:K * b, K * l:K * r] = np.uint8(np.rint(X[K * e:-K * e, K * e:-K * e]))
     _each(draw, h, w, threads)
     return out, K
@@ -151,16 +155,22 @@ def _paint(f, dirt, need, threads, text, told):
 def _more(X, threads):
     """描き上げた絵を、もう 2 倍に（線の太さは変えず、境だけ立て直す）"""
     h, w = X.shape[:2]
-    e = 12
-    wide, out = _wide(X, e), np.empty((2 * h, 2 * w, 3), np.uint8)
+    e, out = 12, np.empty((2 * h, 2 * w, 3), np.uint8)
 
     def draw(at):
         t, b, l, r = at                                          # noqa: E741
-        p = np.float32(_piece(wide, *at, edge=e))
+        p = _piece(X, *at, edge=e)
         Y = IK.finish(cv2.resize(p, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC), p, .3, dark=1, light=1, rounds=1)
         out[2 * t:2 * b, 2 * l:2 * r] = np.uint8(np.rint(Y[2 * e:-2 * e, 2 * e:-2 * e]))
     _each(draw, h, w, threads)
     return out
+
+
+def further(rgba: np.ndarray, threads: int | None = None) -> np.ndarray:
+    """描き上げた絵（RGBA）を、もう 2 倍に。形は変えず、境だけ立て直す（切り抜きを、何度でも近づけるのに使う）"""
+    a = rgba[..., 3:]
+    a = np.full((2 * a.shape[0], 2 * a.shape[1]), 255, np.uint8) if (a == 255).all() else _more(np.ascontiguousarray(np.repeat(a, 3, 2)), threads)[..., 1]
+    return np.dstack([_more(np.ascontiguousarray(rgba[..., :3]), threads), a])
 
 
 def _fill(rgb, a):
@@ -212,7 +222,7 @@ def enlarge(rgba: np.ndarray, size: tuple[int, int], teach: np.ndarray | None = 
 
     def make(f):
         X, K = _paint(f, dirt, need, threads, text, told)
-        while K < need * .999 and K < 16:
+        while K < need * (.999 if K < 16 else NEAR):
             X, K = _more(X, threads), K * 2
         return X if X.shape[1::-1] == tuple(size) else cv2.resize(X, tuple(size), interpolation=cv2.INTER_AREA if K >= need else cv2.INTER_CUBIC)
     rgb = _fill(rgba[..., :3], rgba[..., 3]) if clear else rgba[..., :3]

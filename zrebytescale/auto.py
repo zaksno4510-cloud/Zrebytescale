@@ -12,9 +12,12 @@ JPEG のます目の跡がある絵では、差し戻すと汚れまで戻るの
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+
 import cv2
 import numpy as np
 
+from . import room
 from .diagnose import BLOCKS, GRAIN, blocks_of
 from .stack import noise_of
 
@@ -26,6 +29,10 @@ CORE = 1.5           # 差し戻しで、雑音のこの倍までの食い違い
 TURNS = 20
 FAR = 2.             # この倍率までは、いちどに大きくする
 ONCE = 4.            # この倍率を超えたら、いちどに大きくした絵は混ぜない（2 倍ずつだけ）
+WHOLE = 5_000_000    # px：仕上がりがこれより大きい描き直しは、升に分けて同時に進める（4K でも、メモリと時間が半分で済む）
+PIECE, LAP = 320, 48 # 入力の px：升の大きさと、となりの升と重ねて、なめらかに混ぜる幅
+NEED = 2400          # バイト：升の 1 px を描き直すのに使うメモリ。空きメモリに入る数だけ、同時に進める
+BAND = 256           # px：混ぜる材料は、この高さの帯ごとに作る（絵全体の写しを、いくつも作らない）
 
 
 def _blur(a, s):
@@ -46,7 +53,8 @@ def settle(big: np.ndarray, pic: np.ndarray, turns: int = TURNS, noise: float = 
         r = pic - _small(X, (w, h))
         if core:
             r = np.sign(r) * np.maximum(np.abs(r) - core, 0)
-        X = np.clip(X + _blur(cv2.resize(r, (W, H), interpolation=cv2.INTER_NEAREST).reshape(X.shape), k / 2), 0, 255)
+        X += _blur(cv2.resize(r, (W, H), interpolation=cv2.INTER_NEAREST).reshape(X.shape), k / 2)
+        np.clip(X, 0, 255, out=X)
     return X
 
 
@@ -72,6 +80,14 @@ def _parts(L, D, s, far=False):
     """混ぜる材料：描き直しとの差と、二つの絵の締め具合（far：縁に沿ってならした差も）。s：k / 2（材料の細かさを、倍率に合わせる）"""
     return ([along(L, s) - L, along(D, s) - D] if far else []) + [D - L, L - _blur(L, .7 * s), L - _blur(L, 1.5 * s), D - _blur(D, .7 * s), D - _blur(D, 1.5 * s),
             L - np.dstack([cv2.bilateralFilter(L[..., i], 0, 20, 1.5 * s) for i in range(L.shape[2])])]
+
+
+def _bands(L, D, s, far=False):
+    """材料を、横長の帯に分けて作る：(帯の場所, 材料)。上下に余分を付けて作るので、継ぎ目は出ない"""
+    e = int(8 * s) + 8
+    for t in range(0, len(L), BAND):
+        lo, b = max(t - e, 0), min(t + BAND, len(L))
+        yield slice(t, b), [q[t - lo:b - lo] for q in _parts(L[lo:b + e], D[lo:b + e], s, far)]
 
 
 def _flat(a):
@@ -114,10 +130,12 @@ def _learn(pic, k, draw, noise, plain, far):
     if plain:
         t = float(np.clip(((d - l) * (pic - l)).sum() / max(float(((d - l) ** 2).sum()), 1e-6), 0, 1))
         return only * t, {"redraw": round(t, 2), "tried": True}
-    A = np.stack([q.ravel() for q in _parts(l, d, k / 2, far)])
-    G, e = A @ A.T, (pic - l).ravel()
-    g = np.linalg.solve(G + 1e-3 * np.trace(G) / len(G) * np.eye(len(G)), A @ e)
-    miss = float(np.sqrt(((e - g @ A) ** 2).mean()))
+    G, v, all_ = np.zeros((len(only), len(only))), np.zeros(len(only)), 0.
+    for at, parts in _bands(l, d, k / 2, far):
+        A, e = np.stack([q.ravel() for q in parts]), (pic[at] - l[at]).ravel()
+        G, v, all_ = G + A @ A.T, v + A @ e, all_ + float(e @ e)
+    g = np.linalg.solve(G + 1e-3 * np.trace(G) / len(G) * np.eye(len(G)), v)
+    miss = float(np.sqrt(max(all_ - 2 * g @ v + g @ G @ g, 0) / pic.size))
     much = 0. if far else np.clip((_flat(pic) - FLAT[0]) / (FLAT[1] - FLAT[0]), 0, 1)       # far では本番の線も同じように細いので、試しを信じる
     lo, hi = np.float64(LOST) * (1 - much) + np.float64(THIN) * much
     doubt = float(np.clip((miss - lo) / (hi - lo), 0, 1))
@@ -129,7 +147,52 @@ def _mix(pic, size, g, draw, noise, plain, far):
     L, D = _both(pic, size, draw, noise, plain)
     if plain:
         return L + (D - L) * float(g.max())
-    return L + sum(v * q for v, q in zip(g, _parts(L, D, size[0] / pic.shape[1] / 2, far)))
+    X = L.copy()
+    for at, parts in _bands(L, D, size[0] / pic.shape[1] / 2, far):
+        for v, q in zip(g, parts):
+            X[at] += np.float32(v) * q
+    return X
+
+
+def in_pieces(rgba: np.ndarray, m: int, draw) -> np.ndarray:
+    """draw(升の絵, m 倍の大きさ) を、少しずつ重なる升ごとに進めて、m 倍の 1 枚につなぐ。同時に進める数は、空きメモリに入るだけ"""
+    h, w = rgba.shape[:2]
+
+    def cuts(n):
+        many = max(1, int(np.ceil((n - LAP) / PIECE)))
+        at = np.linspace(0, n - LAP, many + 1).round().astype(int)
+        return [(int(a), int(b) + LAP) for a, b in zip(at[:-1], at[1:])]
+    out, ys, xs = np.empty((h * m, w * m, 4), np.uint8), cuts(h), cuts(w)
+
+    def ramp(n, first):
+        """升の、となりと重なる側だけ 0→1 に上がる重さ"""
+        r = np.ones(n * m, np.float32)
+        if not first:
+            r[:LAP * m] = np.clip((np.arange(LAP * m, dtype=np.float32) + .5) / (LAP * m) * 2 - .5, 0, 1)        # まん中の半分で入れ替わる
+        return r
+
+    def one(at):
+        (t, b), (l, r) = at                                              # noqa: E741
+        return at, draw(np.ascontiguousarray(rgba[t:b, l:r]), ((r - l) * m, (b - t) * m))
+    with ThreadPoolExecutor(room.at_once(NEED * (PIECE + LAP) ** 2)) as ex:
+        rows = {}
+        for ((t, b), (l, r)), big in ex.map(one, [(y, x) for y in ys for x in xs]):                              # noqa: E741
+            row = rows.setdefault(t, np.empty(((b - t) * m, w * m, 4), np.uint8))
+            _lay(row[:, l * m:r * m], big, ramp(r - l, l == 0)[None, :, None])
+            if r == w:                                                   # 横に 1 段そろったら、上の段につなぐ
+                _lay(out[t * m:b * m], rows.pop(t), ramp(b - t, t == 0)[:, None, None])
+    return out
+
+
+def _lay(under, over_, v):
+    """under の上に、over_ を重さ v で重ねる（v が 1 の所は、そのまま）"""
+    v = np.broadcast_to(v, (*over_.shape[:2], 1))[..., 0]
+    solid = v >= 1
+    under[solid] = over_[solid]
+    soft = ~solid
+    if soft.any():
+        q = v[soft][:, None]
+        under[soft] = np.uint8(np.rint(under[soft] * (1 - q) + over_[soft] * q))
 
 
 def enlarge(rgba: np.ndarray, size: tuple[int, int], style: str = "cel", teach: np.ndarray | None = None) -> tuple[np.ndarray, dict]:
@@ -147,8 +210,11 @@ def enlarge(rgba: np.ndarray, size: tuple[int, int], style: str = "cel", teach: 
     far = k > FAR + 1e-6
 
     def draw(p, to):
-        f = over(to)
-        big = split_picture(_back(p, clear), (int(round(to[0] * f)), int(round(to[1] * f))), style)
+        f, p = over(to), _back(p, clear)
+        if to[0] * to[1] > WHOLE:
+            big = in_pieces(p, max(2, int(round(to[0] / p.shape[1] * f))), lambda q, s: split_picture(q, s, style))
+        else:
+            big = split_picture(p, (int(round(to[0] * f)), int(round(to[1] * f))), style)
         return lay(shrink(big, to))
 
     noise, plain = noise_of(master), blocks_of(whole) > BLOCKS

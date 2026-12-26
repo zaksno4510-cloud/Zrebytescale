@@ -281,3 +281,23 @@ def test_jpeg_is_told_from_straight_lines():
     f = spoiled(windows(), .6, 0, 1.)
     j = cv2.imdecode(cv2.imencode(".jpg", f, [cv2.IMWRITE_JPEG_QUALITY, 55])[1], cv2.IMREAD_COLOR)
     assert blocks_of(f) < BLOCKS / 2 and blocks_of(j) > BLOCKS * 1.5
+
+
+def _blotted(a, much, seed=3):
+    r, Y = np.random.default_rng(seed), CL.ycc(a)
+    for i in (1, 2):
+        q = CL.soft(np.float32(r.normal(0, 1, a.shape[:2])), CL.SPOT)
+        Y[..., i] += q / q.std() * much
+    return np.clip(CL.rgb(Y), 0, 255)
+
+
+def test_blots_are_told_from_fine_coloured_detail(big):
+    r, town = np.random.default_rng(0), np.full((768, 768, 3), 120, np.float32)
+    for _ in range(5200):                                                         # 画面ぜんぶが、色の少しずつ違う、小さな窓や瓦
+        x, y, w, h = *r.integers(0, 768, 2), *r.integers(5, 26, 2)
+        town[y:y + h, x:x + w] = np.clip(r.integers(40, 220) + r.normal(0, 10, 3), 0, 255)
+    town = CL.read(cv2.resize(town, (192, 192), interpolation=cv2.INTER_AREA))
+    assert town.blots == 0 and town.bleed < town.blur + .5 and town.noise < 3, "細かい絵柄の色を、まだらと読み違えて薄めない"
+    small = spoiled(big, .6)
+    assert CL.read(small).blots == 0
+    assert 2.5 < CL.read(_blotted(np.float32(small), 5)).blots < 10

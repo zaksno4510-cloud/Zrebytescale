@@ -12,7 +12,7 @@ from zrebytescale.crop import CropError, box_of, crop
 def test_the_box_is_read_in_px_and_in_shares():
     assert box_of("10,20,30,40", (200, 100)) == (10, 20, 30, 40)
     assert box_of("50%, 10％，25%,50%", (200, 100)) == (100, 10, 50, 50)
-    for bad in ("1,2,3", "a,b,c,d", "0,0,4,40", "180,0,30,30", "-1,0,30,30", "nan,0,30,30", "inf,0,30,30"):
+    for bad in ("1,2,3", "a,b,c,d", "0,0,1,40", "180,0,30,30", "-1,0,30,30", "nan,0,30,30", "inf,0,30,30"):
         with pytest.raises(CropError):
             box_of(bad, (200, 100))
 
@@ -61,3 +61,50 @@ def test_the_command_writes_the_part_and_keeps_the_picture(tmp_path):
     assert main(["crop", str(src), "-o", str(out), "--box", "250,250,50,40"]) == 2
     assert main(["crop", str(src), "-o", str(src), "--box", "10,10,50,40"]) == 2
     assert src.read_bytes() == was
+
+
+@pytest.mark.parametrize("method", ["auto", "kirei"])
+@pytest.mark.parametrize("box,k", [((60, 40, 7, 5), 73.), ((0, 0, 6, 6), 40.), ((122, 121, 6, 7), 200.)])
+def test_a_few_pixels_grow_hundreds_of_times_without_moving(method, box, k):
+    s = small(cel(512), 4)
+    x, y, w, h = box
+    got, _ = crop(rgba(s), box, k, method=method)
+    assert got.shape == (round(h * k), round(w * k), 4) and (got[..., 3] == 255).all()
+    eight, _ = crop(rgba(s), (max(x - 4, 0), max(y - 4, 0), min(x + w + 4, 128) - max(x - 4, 0), min(y + h + 4, 128) - max(y - 4, 0)), 8, method=method)
+    a, b = (x - max(x - 4, 0)) * 8, (y - max(y - 4, 0)) * 8
+    near = eight[b:b + 8 * h, a:a + 8 * w, :3]
+    assert off(cv2.resize(got[..., :3], (8 * w, 8 * h), interpolation=cv2.INTER_AREA), near) < 3, "8 倍の時の絵と、同じ形・同じ場所"
+
+
+def test_the_edge_stays_crisp_however_near():
+    t = np.full((1280, 1280, 3), 230, np.uint8)
+    cv2.circle(t, (640, 640), 300, (60, 40, 90), -1, cv2.LINE_AA)
+    s = cv2.resize(t, (64, 64), interpolation=cv2.INTER_AREA)
+    box, k = (44, 29, 6, 6), 160.                                        # 右のふち（47 画素目）を、6×6 画素だけ
+    got, _ = crop(rgba(s), box, k, method="kirei")
+    row = np.float32(got[480, :, :3]).mean(1)
+    true = np.float32(t[(29 + 3) * 20, 44 * 20:50 * 20]).mean(1)
+
+    def step(q, n):                                                      # 縁の場所（入力の画素）と、縁の太さ
+        lo, hi = q[:n // 12].mean(), q[-n // 12:].mean()
+        at = np.flatnonzero(q > lo + (hi - lo) * .5)[0] / n * 6
+        return at, (np.flatnonzero(q > lo + (hi - lo) * .9)[0] - np.flatnonzero(q > lo + (hi - lo) * .1)[0]) / n * 6
+    (a, wide), (b, _) = step(row, 960), step(true, 120)
+    plain = np.float32(cv2.resize(s[29:35, 44:50], (960, 960), interpolation=cv2.INTER_CUBIC)[480]).mean(1)
+    assert abs(a - b) < .12 and wide < step(plain, 960)[1] * .5
+
+
+def test_two_colours_and_clear_parts_survive_the_way_in():
+    line = np.full((96, 96, 3), 255, np.uint8)
+    cv2.line(line, (10, 20), (80, 70), (0, 0, 0), 3)
+    got, _ = crop(rgba(line), (40, 38, 8, 8), 50)
+    assert got.shape == (400, 400, 4) and len(np.unique(got[..., :3].reshape(-1, 3), axis=0)) == 2
+    a = np.zeros((128, 128, 4), np.uint8)
+    cv2.circle(a, (64, 64), 40, (200, 60, 40, 255), -1, cv2.LINE_AA)
+    rim, _ = crop(a, (20, 60, 8, 8), 64, method="kirei")
+    assert rim[256, 4, 3] == 0 and rim[256, -4, 3] == 255 and np.ptp(np.int32(rim[256, -40:, :3]), 0).max() < 8
+
+
+def test_a_size_nobody_can_open_is_refused():
+    with pytest.raises(CropError):
+        crop(rgba(small(cel(256), 2)), (0, 0, 100, 100), 400)

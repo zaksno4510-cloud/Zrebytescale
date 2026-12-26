@@ -3,6 +3,7 @@
     zrebytescale crop 背景.png -o 切り抜き.png --box 640,360,200,150 --scale 4        左,上,幅,高さ（px）
     zrebytescale crop 背景.png -o 切り抜き.png --box 40%,30%,12%,16% --width 1600     割合でもよい
     zrebytescale crop 絵.png -o 切り抜き.png --box … --method kirei                    アニメ絵を、描き上げたようにきれいに
+    zrebytescale crop 写真.png -o 切り抜き.png --box 640,360,6,6 --width 2048          数ピクセルの所へ、何百倍でも近づく
 
 先に切り抜いてから渡すより良い：混ぜ方も傷みも、まわりの絵から決められ、切り口のふちも、外側の続きを見て描ける。
 """
@@ -10,15 +11,19 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import cv2
 import numpy as np
 
 from .draw import picfile as PF
 from .draw.enlargefolder import FolderError, one, repaired
+from .kirei import NEAR, further
 
 AROUND = 800         # px：混ぜ方と傷みを決めるのに見る、切り抜きのまわりの広さ
 MARGIN = 16          # px：切り口の外側に付けて描き、後で落とす分
 METHODS = ("auto", "kirei")
-MOST = 8.
+DRAWN = 8            # 倍：ここまでを一度に描く。その先は、見る所だけを残して 2 倍ずつ近づく（形は変わらず、輪郭だけがくっきりしていく）
+MOST = 1024.
+LONGEST = 16384      # px：仕上がりの長い辺
 
 
 class CropError(ValueError):
@@ -34,8 +39,8 @@ def box_of(text: str, size: tuple[int, int]) -> tuple[int, int, int, int]:
         x, y, w, h = (int(round(float(q[:-1]) / 100 * size[i % 2])) if q.endswith("%") else int(round(float(q))) for i, q in enumerate(part))
     except (ValueError, OverflowError):
         raise CropError(f"--box が読めません：{text}") from None
-    if w < 8 or h < 8:
-        raise CropError(f"切り抜く所が小さすぎます（{w}×{h} px。8 px 以上にしてください）")
+    if w < 2 or h < 2:
+        raise CropError(f"切り抜く所が小さすぎます（{w}×{h} px。2 px 以上にしてください）")
     if x < 0 or y < 0 or x + w > size[0] or y + h > size[1]:
         raise CropError(f"切り抜く所が絵からはみ出しています（絵は {size[0]}×{size[1]} px、切り抜きは 左 {x}・上 {y}・幅 {w}・高さ {h}）")
     return x, y, w, h
@@ -48,15 +53,39 @@ def _window(at: int, n: int, size: int, want: int) -> tuple[int, int]:
     return a, a + want
 
 
+def _closer(big: np.ndarray, at: tuple[int, int, int, int], k: float, few: bool) -> np.ndarray:
+    """DRAWN 倍に描いた絵の、at（左, 上, 幅, 高さ：元の画素）を k 倍に。at の外側は、ふちに要る分だけ残す。few：色数の決まった絵（新しい色を作らない）"""
+    x, y, w, h = at
+    size, K = (int(round(w * k)), int(round(h * k))), DRAWN
+    x, y = x * K, y * K
+    while True:
+        l, t = min(x, MARGIN), min(y, MARGIN)
+        big = np.ascontiguousarray(big[y - t:y + h * K + MARGIN, x - l:x + w * K + MARGIN])
+        x, y = l, t
+        if K >= k * NEAR:
+            break
+        big, K, x, y = one(big, 2., repair="しない")[0] if few else further(big), 2 * K, 2 * x, 2 * y
+    big = big[y:y + h * K, x:x + w * K]
+    how = cv2.INTER_NEAREST if few else cv2.INTER_AREA if K >= k else cv2.INTER_CUBIC
+    return big if big.shape[1::-1] == size else cv2.resize(big, size, interpolation=how)
+
+
 def crop(rgba: np.ndarray, box: tuple[int, int, int, int], k: float, repair: str = "自動", method: str = "auto") -> tuple[np.ndarray, dict]:
     """(box を k 倍にした RGBA, 決めたこと)。method：auto（元に忠実に）か kirei（描き上げたようにきれいに）"""
     from .auto import enlarge
     if not 1 <= k <= MOST:
         raise CropError(f"倍率は 1〜{MOST:g} です")
+    if max(box[2:]) * k > LONGEST:
+        raise CropError(f"仕上がりが大きすぎます（長い辺が {max(box[2:]) * k:.0f} px。{LONGEST} px までにしてください）")
     if method not in METHODS:
         raise CropError(f"--method は {'・'.join(METHODS)} です")
     x, y, w, h = box
     H, W = rgba.shape[:2]
+    if k > DRAWN:
+        far = (max(x - MARGIN, 0), max(y - MARGIN, 0), min(x + w + MARGIN, W), min(y + h + MARGIN, H))
+        big, told = crop(rgba, (far[0], far[1], far[2] - far[0], far[3] - far[1]), DRAWN, repair, method)
+        few = PF.hard(rgba[far[1]:far[3], far[0]:far[2]]) is not None
+        return _closer(big, (x - far[0], y - far[1], w, h), k, few), told
     (l, r), (t, b) = _window(x, w, W, AROUND), _window(y, h, H, AROUND)
     near = np.ascontiguousarray(rgba[t:b, l:r])
     size = (int(round(w * k)), int(round(h * k)))
@@ -105,7 +134,7 @@ def arguments(p) -> None:
     p.add_argument("-o", "--out", type=Path, required=True, help="書く絵")
     p.add_argument("--box", required=True, help="切り抜く所：左,上,幅,高さ（px か %%）")
     how = p.add_mutually_exclusive_group()
-    how.add_argument("--scale", type=float, default=4., help="倍率（1〜8、既定 4）")
+    how.add_argument("--scale", type=float, default=4., help="倍率（1〜1024、既定 4）")
     how.add_argument("--width", type=int, help="仕上がりの幅（px）。--scale の代わり")
     p.add_argument("--repair", choices=("自動", "しない"), default="自動", help="自動（既定）：雑音・ぼけを測り、傷んでいる時だけ直す（--method kirei は、いつも自分で決める）")
     p.add_argument("--method", choices=METHODS, default="auto", help="auto（既定）：元に忠実に。kirei：アニメ絵のぼけ・にじんだ色・小さな字を直し、線を細く濃く入れて、きれいにする")

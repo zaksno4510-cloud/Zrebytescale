@@ -78,3 +78,44 @@ def test_only_a_harmed_picture_is_mended():
     soft = cv2.GaussianBlur(a, (0, 0), 1.5)
     got, told = one(rgba(soft), 1.)
     assert told["unblur"] and off(got[..., :3], a) < off(soft, a) * .7
+
+
+def test_a_large_picture_drawn_in_pieces_shows_no_seams(monkeypatch):
+    """大きな絵は升に分けて描き直す。分けなかった時と、継ぎ目の所でも同じ絵になる"""
+    f = rgba(small(cel(560)))
+    whole, _ = AU.enlarge(f, (560, 560))
+    monkeypatch.setattr(AU, "WHOLE", 1)
+    monkeypatch.setattr(AU, "PIECE", 96)
+    apart, _ = AU.enlarge(f, (560, 560))
+    away = np.abs(whole[..., :3].astype(int) - apart[..., :3]).max(2)
+    assert away.mean() < .6 and (away > 24).mean() < .004
+    seams = np.linspace(0, 280 - AU.LAP, 1 + int(np.ceil((280 - AU.LAP) / 96))).round().astype(int)[1:-1] * 2 + AU.LAP
+    assert max(away[:, s - 4:s + 4].mean() for s in seams) < 1.2
+
+
+def test_pieces_are_joined_to_the_same_picture():
+    """升をそのまま返せば、元の絵に戻る（場所のずれも、透明な所の抜けも無い）"""
+    r = np.random.default_rng(1).integers(0, 256, (700, 830, 4), np.uint8)
+    twice = lambda q, s: cv2.resize(q, s, interpolation=cv2.INTER_NEAREST)               # noqa: E731
+    assert np.array_equal(AU.in_pieces(r, 2, twice), twice(r, (1660, 1400)))
+    tiny = r[:20, :30]
+    assert np.array_equal(AU.in_pieces(np.ascontiguousarray(tiny), 3, twice), twice(tiny, (90, 60)))
+
+
+def test_mixing_in_bands_is_the_same_as_at_once(monkeypatch):
+    f, r = np.float32(small(cel())), np.random.default_rng(0)
+    L, D = f + r.normal(0, 4, f.shape).astype(np.float32), f + r.normal(0, 9, f.shape).astype(np.float32)
+    for far in (False, True):
+        at_once = AU._parts(L, D, 1., far)
+        monkeypatch.setattr(AU, "BAND", 50)
+        for at, parts in AU._bands(L, D, 1., far):
+            assert max(np.abs(a[at] - b).max() for a, b in zip(at_once, parts)) < .01
+
+
+def test_less_free_memory_means_fewer_at_once(monkeypatch):
+    from zrebytescale import room
+    assert room.free() > 1e8
+    monkeypatch.setattr(room.cv2, "getNumThreads", lambda: 8)
+    for free, n in ((1e8, 1), (1.1e9, 2), (2e10, 4)):
+        monkeypatch.setattr(room, "free", lambda free=free: free)
+        assert room.at_once(3e8) == n
