@@ -25,7 +25,7 @@ import cv2
 import numpy as np
 
 from . import room
-from .clear import LUMA
+from .clear import LUMA, read
 
 BLOCK = 8                # px：変わったかどうかを決める升
 AHEAD, LAGS = 11, 4      # コマ：平均するのに見る先。ゆらぎか動きかを見分けるのに比べる、前後の長さ
@@ -436,7 +436,7 @@ def _along(drawn: Iterator[_Drawn], k: float) -> Iterator[tuple[np.ndarray, dict
 
 def enlarge(frames: Iterable[np.ndarray], k: float, method: str = "kirei", jobs: int | None = None, done: Callable | None = None, **how) -> Iterator[tuple[np.ndarray, dict]]:
     """k 倍の RGBA と、したことを、1 枚ずつ、同じ順に返す（前のコマと同じ絵なら、同じ配列をそのまま返す）。
-    method・how：draw.enlargefolder.one と同じ（style・repair・denoise・unblur・fill・flat・thick・ink・strength・bokeh）。jobs：同時に描くコマの数（省くと、空きメモリとプロセッサから決める）
+    method・how：draw.enlargefolder.one と同じ（style・repair・denoise・unblur・fill・flat・thick・ink・strength・bokeh・clear）。jobs：同時に描くコマの数（省くと、空きメモリとプロセッサから決める）
     done：前に作ってある絵を渡す時に。done(何番目のコマか) が (RGBA, したこと) を返せば、そのコマは描かずにそれを使い、つながりだけを次のコマへ渡す。None なら描く
     したこと：cut（何番目のカットか、0 から）・drawn（描いた割合、0〜1）・frames（動いている所で平均した、描いた絵の枚数）と、one が返す物"""
     with closing(_draw(frames, k, method, jobs, done, **how)) as drawn:
@@ -445,19 +445,22 @@ def enlarge(frames: Iterable[np.ndarray], k: float, method: str = "kirei", jobs:
 
 def _draw(frames, k, method, jobs, done, **how) -> Iterator[_Drawn]:
     """カットごとに直し方を決めて、変わった所だけを描く"""
+    from . import borrow
     from .draw import picfile
     from .draw.enlargefolder import REDRAWN, colours_of, decide, one, snap
-    fill, flat = how.pop("fill", False), how.pop("flat", "自動")
+    fill, flat, owns = how.pop("fill", False), how.pop("flat", "自動"), borrow.owns(how.pop("clear", None) or [])
     colours = {"自動": picfile.hard, "する": colours_of}.get(flat)
     threads, pool, waiting = cv2.getNumThreads(), None, deque()                  # waiting：描いている途中のコマ
     cut, way, whole, shown, told = -1, None, None, None, {}                      # whole：いまのカットの、絵ぜんたいを描いている仕事
+    lent, dirt, blur = [], None, None                                            # いまのカットに重なる、はっきりした絵と、傷みの読みと、測ったぼけ
 
-    def draw(pic, way, whole):
-        """一部だけの絵からは、ぜんたいの濃さが読めないので、whole で決まった物を使う"""
+    def draw(pic, way, whole, seek, box):
+        """一部だけの絵からは、ぜんたいの濃さが読めないので、whole で決まった物を使う。seek：はっきりした絵を重ねている仕事、box：その中の、この絵の場所"""
         pic = np.ascontiguousarray(pic if method in REDRAWN and not way.few else np.uint8(np.rint(pic)))                     # 描き上げる方法は、平均した絵の細かい値を、そのまま使える
         way = way.like(whole.result()[1]) if whole else way
+        found = seek.result().within(box) if seek else None
         with room.drawing(max(1, threads)):
-            return one(pic, k, method, way=way, **how)
+            return one(pic, k, method, way=way, clear=found, **how)
 
     def finish(d, parts):
         """描けた所を、見せている絵に貼る。d：big がまだ無い物"""
@@ -465,19 +468,26 @@ def _draw(frames, k, method, jobs, done, **how) -> Iterator[_Drawn]:
         told = {**(told if told.get("cut") == d.told["cut"] else {}), **d.told}
         for box, job in parts:
             big, did = job.result()
-            told |= did
+            told |= {n: v for n, v in did.items() if n != "borrowed" or not box}                 # 借りた割合は、絵ぜんたいの物だけを伝える
             shown = _paste(shown, big, box, d.on, k, "colours" in did) if box else big
         if d.kept:
             shown = d.big
         return replace(d, big=shown, told=told)
     try:
         for i, s in enumerate(steady(frames, colours and (lambda p: colours(_full(p))))):
-            pic, on = _full(s.pic), s.fresh
+            pic, on, seek = _full(s.pic), s.fresh, None
             h, w = on.shape
             if s.starts:
                 cut, whole, n = cut + 1, None, len(s.starts)
                 seen = [_full(s.starts[j]) for j in sorted({0, n // 2, n - 1})]
                 way = decide(seen, k, method, flat=flat, **how)
+                lent, dirt = [], read(pic) if owns and not way.few else None
+                if dirt:
+                    lent = borrow.fitting(seen, owns, dirt.blur)
+                if lent:                                                         # ぼけは、はっきりした絵と比べて、カットごとに一度だけ測る
+                    seek = Future()
+                    seek.set_result(borrow.find(pic, lent, dirt))
+                    way.more, blur = borrow.surer(way.more, seek.result()), seek.result().blur
                 if pool is None:
                     pool = ThreadPoolExecutor(jobs or room.at_once(NEEDS * h * w, max(1, threads)))
                     if pool._max_workers > 1:
@@ -500,9 +510,14 @@ def _draw(frames, k, method, jobs, done, **how) -> Iterator[_Drawn]:
                 boxes = [] if not on.any() else [(0, 0, w, h)] if on.all() else _areas(on, _step(k, way.stretched, w, h) if method in PARTLY else None)
                 use, parts = replace(way, colours=s.colours), []
                 use = use.behind(pic) if boxes and boxes != [(0, 0, w, h)] else use
+                area = (0, 0, w, h)
+                if boxes and lent and (fill or not seek):                        # 描く所だけを、細かく重ねる
+                    area = (*(min(q[j] for q in boxes) for j in (0, 1)), *(max(q[j] for q in boxes) for j in (2, 3)))
+                    seek = pool.submit(borrow.find, pic, lent, dirt, area, blur)
                 for x0, y0, x1, y1 in boxes:
                     every = (x1 - x0, y1 - y0) == (w, h)
-                    job = pool.submit(draw, pic[y0:y1, x0:x1], use if every else use.within((x0, y0, x1, y1)), None if every else whole)
+                    job = pool.submit(draw, pic[y0:y1, x0:x1], use if every else use.within((x0, y0, x1, y1)), None if every else whole,
+                                      seek, (x0 - area[0], y0 - area[1], x1 - area[0], y1 - area[1]))
                     whole = job if every else whole
                     parts.append((None if every and on.all() else (x0, y0, x1, y1), job))
                 did["drawn"] = round(sum((q[2] - q[0]) * (q[3] - q[1]) for q in boxes) / (w * h), 3)

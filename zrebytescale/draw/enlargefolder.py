@@ -8,6 +8,7 @@
         --flat 自動|する|しない   色数の決まった絵（二値の線・セル）は、その色だけで拡大する
         --type 元のまま|png|tga|tif     --again（済みの絵も作り直す）     --json（進みを 1 行ずつ JSON で出す。ほかのソフトから呼ぶ時）
         --single       番号の続く絵も、1 枚ずつ別々に直す（既定は、連番としてまとめて直して、ちらつきを防ぐ）
+        --from 清書.png    同じ物を描いた、はっきりした絵から、消えた細部を借りる（borrow。何枚でも、フォルダでも）
 
 The user, 2026-12-20: 「制作現場に組み込めるように　アップスケーラーと中割ソフト　を仕上がったものから独立しようと思う」「（アップスケーラーは）
 直すも含めてね」. What a studio hands over is a folder of numbered cels, and it wants the same folder back: the same names, the same kind of
@@ -44,6 +45,8 @@ VERSION = 7               # 7: deep grey pictures keep their brightness, colours
 METHODS = ("auto", "kirei", "kukkiri", "split", "mend", "layers", "drawn")
 REDRAWN = ("kirei", "kukkiri")       # 傷みを自分で読んで、絵ぜんたいを描き上げる方法
 BOKEH = ("直す", "残す")
+FROM = ("同じ物を描いた、はっきりした絵（カットのほかのコマ・縮める前の絵・清書した 1 枚。何枚でも、フォルダでも）。重ねてみて、同じと確かめられた所だけ、"
+        "ぼけて消えた細部をそこから借りる。閉じた目のような、変わった所は借りない")
 LOOK = 30.0            # dB against the original, made small again: below it a person looks
 LOOKS = dict.fromkeys(REDRAWN, 20.0)      # 描き上げる方法は、ぼけた絵ほど大きく変えるのが仕事なので、よほどの時だけ
 STEP = 0.7             # px of the original
@@ -182,9 +185,10 @@ def decide(pics: list[np.ndarray], k: float, method: str = "auto", style: str = 
 
 def one(rgba: np.ndarray, k: float, method: str = "auto", style: str = "cel", denoise: float | None = None, fill: bool = False,
         flat: str = "自動", unblur: bool = False, thick: float = 0.0, ink: float = 1.0, repair: str = "自動", way: Way | None = None,
-        strength: float = 100., bokeh: str = "直す") -> tuple[np.ndarray, dict]:
+        strength: float = 100., bokeh: str = "直す", clear=None) -> tuple[np.ndarray, dict]:
     """(the picture k times as large, what was done). k = 1: mended at its own size. way：もう決めてある直し方（連番）。
-    strength・bokeh：kukkiri の、線を引き直す強さ（0〜100）と、最初からぼけている背景を直すか残すか"""
+    strength・bokeh：kukkiri の、線を引き直す強さ（0〜100）と、最初からぼけている背景を直すか残すか。
+    clear：同じ物を描いた、はっきりした絵の並び（ファイルの名前か RGBA）。消えた細部を、そこから借りる（borrow）。もう重ねてあれば、borrow.Found"""
     from . import hardup as HU
     if not 1 <= k <= MOST:
         raise FolderError(f"倍率は 1〜{MOST:g} です（1 は大きさを変えずに直すだけ）")
@@ -204,27 +208,37 @@ def one(rgba: np.ndarray, k: float, method: str = "auto", style: str = "cel", de
         if fill:                                          # the fill's own colour is one of the picture's
             pic = snap(pic, colours)
         return (HU.enlarge(pic, size, colours) if k > 1 else pic), {**told, "way": "色数のまま", "colours": len(colours)}
+    found = None
+    if clear:
+        from .. import borrow
+        found = clear if isinstance(clear, borrow.Found) else borrow.find(rgba, clear)
+        told["borrowed"] = round(found.share, 3)
+
+    def lent(out):
+        """借りられた所に、はっきりした絵を貼る。粗ければ、同じ方法で、先に大きくする"""
+        return borrow.lend(out, found, lambda a, n: one(a, n, method, style, strength=strength, bokeh=bokeh)[0]) if found else out
     if method in REDRAWN:                                 # アニメ絵を、描き上げたようにきれいに・くっきりと。傷みは自分で読んで直す
         if denoise or unblur or thick or ink != 1:
             raise FolderError(f"--method {method} は、ぼけ・雑音・線の太さを自分で決めます。--unblur・--denoise・--thick・--ink は付けずに使ってください")
         from .. import kirei, kukkiri
-        out, how = {"kirei": kirei, "kukkiri": kukkiri}[method].enlarge(pic, size, way=way.more if way else _redrawn([pic], method, strength, bokeh))
-        return out, {**told, "way": method, **how}
+        more = way.more if way else _redrawn([pic], method, strength, bokeh)
+        out, how = {"kirei": kirei, "kukkiri": kukkiri}[method].enlarge(pic, size, way=more if way or not found else borrow.surer(more, found))
+        return lent(out), {**told, "way": method, **how}
     pic, did = repaired(pic, denoise, unblur, repair, way)
     told.update(did)
     if k == 1 and method in ("auto", "split", "layers"):
-        if not (denoise or fill or unblur or repair == "自動"):
+        if not (denoise or fill or unblur or found or repair == "自動"):
             raise FolderError("大きさを変えずに直す時は、--unblur（ぼけを戻す）・--denoise・--fill か、--method kirei（きれいにする）・kukkiri（くっきりさせる）・mend・drawn（線を引き直す）を付けてください")
-        return pic, {**told, "way": "直すだけ"}
+        return lent(pic), {**told, "way": "直すだけ"}
     if method == "auto":
         if thick or ink != 1:                             # 線の太さ・濃さを変える時は、線を描き直した絵だけを使う
             method = "split"
         else:
             from ..auto import enlarge
             out, how = enlarge(pic, size, style, way=way.more if way else None)
-            return out, {**told, "way": "auto", **how}
+            return lent(out), {**told, "way": "auto", **how}
     from .enlarge_set import picture
-    return picture(pic, k, method, style, thick, ink), {**told, "way": method}
+    return lent(picture(pic, k, method, style, thick, ink)), {**told, "way": method}
 
 
 def colours_of(pic: np.ndarray) -> np.ndarray:
@@ -400,9 +414,10 @@ def run(*args, **kwargs) -> dict:
 
 def _run(items, out, scale: float | None = 2.0, height: int | None = None, method: str = "auto", style: str = "cel", denoise: float | None = None,
         fill: bool = False, flat: str = "自動", kind: str | None = None, again: bool = False, unblur: bool = False, thick: float = 0.0, ink: float = 1.0, repair: str = "自動", jobs: int | None = 1, cache: str = "", say=print, tell=None, single: bool = False,
-         strength: float = 100., bokeh: str = "直す") -> dict:
+         strength: float = 100., bokeh: str = "直す", clear=None) -> dict:
     out = Path(out)
     todo = pictures(items)
+    clear = [str(f) for f, _ in pictures(clear)] if clear else None              # 同じ物を描いた、はっきりした絵：細部を借りる
     for item in map(Path, items):
         if item.is_dir() and (_inside(out, item) or _inside(item, out)):
             raise FolderError("出力フォルダは、元の絵のフォルダの外にしてください（元の絵を上書きしないため）")
@@ -418,11 +433,11 @@ def _run(items, out, scale: float | None = 2.0, height: int | None = None, metho
     except (OSError, ValueError, KeyError):
         before = {}
     settings = dict(version=VERSION, scale=None if height else scale, height=height, method=method, style=style, denoise=denoise, fill=fill, flat=flat, unblur=unblur,
-                    thick=thick, ink=ink, repair=repair, single=single, strength=strength, bokeh=bokeh)
+                    thick=thick, ink=ink, repair=repair, single=single, strength=strength, bokeh=bokeh, **({"clear": sorted(map(_sha, clear))} if clear else {}))
     record = {"settings": settings, "pictures": dict(before)}
     rows, failed, taken, first, twins, jobs_of, follow, gone = {}, [], {}, {}, [], [], {}, set()
     start, total = time.monotonic(), len(todo)
-    how = dict(method=method, style=style, denoise=denoise, fill=fill, flat=flat, unblur=unblur, thick=thick, ink=ink, repair=repair, strength=strength, bokeh=bokeh)
+    how = dict(method=method, style=style, denoise=denoise, fill=fill, flat=flat, unblur=unblur, thick=thick, ink=ink, repair=repair, strength=strength, bokeh=bokeh, clear=clear)
 
     def bad(name, src, error):
         if name in gone:
@@ -443,7 +458,7 @@ def _run(items, out, scale: float | None = 2.0, height: int | None = None, metho
                   "kept": bool(more), **({"same_as": row["same_as"]} if "same_as" in row else {})})
         if not more:
             _write_record(out, record)
-            say(f"  {len(rows) + len(failed)}/{total} {name}　{row['size'][0]}×{row['size'][1]}　{row['seconds']} 秒")
+            say(f"  {len(rows) + len(failed)}/{total} {name}　{row['size'][0]}×{row['size'][1]}　{row['seconds']} 秒" + (f"　借りた所 {row['borrowed']:.0%}" if "borrowed" in row else ""))
 
     for src, place in todo:
         place = place.with_suffix("." + kind) if kind else place
@@ -513,7 +528,7 @@ def run_cli(args) -> int:
     try:
         got = run(args.items, args.out, 1.0 if args.same_size else args.scale, args.height if not args.same_size else None, args.method, args.style,
                   args.denoise, args.fill, args.flat, None if args.type == "元のまま" else args.type, args.again, args.unblur, args.thick, args.ink, args.repair, args.jobs, single=args.single,
-                  strength=args.strength, bokeh=args.bokeh, **lines)
+                  strength=args.strength, bokeh=args.bokeh, clear=args.clear, **lines)
     except (FolderError, PF.PicFileError) as error:
         if args.json:
             tell({"event": "end", "code": 2, "why": str(error)})
@@ -527,6 +542,9 @@ def run_cli(args) -> int:
         return code
     kept = sum(1 for r in got["rows"] if r.get("kept"))
     print(f"できた絵 {len(got['rows'])} / {got['asked']} 枚" + (f"（うち前にできていた {kept} 枚）" if kept else "") + f"　{got['seconds']} 秒　→ {args.out}")
+    if args.clear:
+        none = [r["name"] for r in got["rows"] if not r.get("borrowed")]
+        print(f"はっきりした絵から借りた絵 {len(got['rows']) - len(none)} 枚" + ("。同じ物と確かめられず、借りなかった絵：" + "、".join(none[:12]) + (f" ほか {len(none) - 12} 枚" if len(none) > 12 else "") if none else ""))
     if any(r.get("deep") for r in got["rows"]):
         print("8 bit より深い絵がありました。8 bit にして書いています")
     if got["look"]:
@@ -547,6 +565,7 @@ def arguments(p) -> None:
     p.add_argument("--method", choices=METHODS, default="auto", help="auto（既定）：元に忠実に。線の描き直しをどれだけ混ぜるかを、絵ごとに決める。kirei：アニメ絵のぼけ・にじんだ色・小さな字を直し、線を細く濃く入れて、描き上げたようにきれいにする。kukkiri：kirei に加えて、線を 1 本ずつ引き直し、最初からぼけている背景も直して、くっきりさせる（時間は kirei の 2〜3 倍）。split：線と色を分けて描き直す。mend：ぼけた線を引き直し、にじんだ面を塗り直す。layers：速い。drawn：部位の中だけで色を補う")
     p.add_argument("--strength", type=float, default=100., help="--method kukkiri の、線を引き直す強さ（0〜100、既定 100。0 は kirei の線のまま）")
     p.add_argument("--bokeh", choices=BOKEH, default="直す", help="--method kukkiri の、最初からぼけている背景の扱い。直す（既定）か、残す（わざとぼかした絵に）")
+    p.add_argument("--from", dest="clear", type=Path, nargs="+", metavar="はっきりした絵", help=FROM)
     p.add_argument("--style", choices=["cel", "paint"], default="cel", help="cel（既定。平らな色）か paint（塗りの絵）")
     p.add_argument("--unblur", action="store_true", help="ぼけの量を絵から測って戻す（ぼけていない絵は変えない。淡くなった線が、太らずに濃く戻る）")
     p.add_argument("--denoise", type=float, help="先に平らな所のノイズをならす（強さ、例 4）")

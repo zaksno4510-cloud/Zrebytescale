@@ -1,4 +1,4 @@
-# 元：Z-Resocorevec 2026-12-25 版 zreso/work.py（Apache-2.0、同じ作者）。要る所だけを写した。
+# 元：Z-Resocorevec v0.2.4 zreso/work.py（Apache-2.0、同じ作者）。要る所だけを写した。
 """手分け：同じ計算を、いくつかの物に別々に行う所を、CPU の数だけ並べて進める。答えの順番も中身も、一つずつ行った時と同じ。
 
 並べる数は ZRESO_THREADS（無ければ OMP_NUM_THREADS、それも無ければ CPU の数。多くて 8）。1 なら並べない。

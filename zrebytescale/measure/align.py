@@ -1,5 +1,4 @@
-# 元：Z-Resocorevec 2026-12-25 版 zreso/align.py（Apache-2.0、同じ作者）。要る所だけを写した。
-# 直した所：_refine の補間を 3 次スプラインに替えた。OpenCV の INTER_CUBIC は、坂を最大 0.048 px 読み違え、答えが整数側へ寄る。
+# 元：Z-Resocorevec v0.2.4 zreso/align.py（Apache-2.0、同じ作者）。要る所だけを写した（ゆるやかなずれ・傾きの直しは写していない）。
 """位置合わせ：基準の絵を、調べる絵の場所へ重ねる（ずれ・回り・大きさ）。
 
 一つ目  おおまか：周波数の強さだけを見て（位置に関係しない）回りと大きさを、位相だけを見てずれを出す。
@@ -7,10 +6,6 @@
 三つ目  自信：答えの誤差を、当てはめの残りから出す。手がかりの無い絵では、動かさずに「確かめられない」と言う。
 
 どちらも昔からある考え方（フーリエ・メリン、ルーカス・カナデ）。式から書いた物で、他のコードは使っていない。
-四つ目  ゆるやかなずれ（bend）：呼吸や置き方で、広い範囲がなだらかに 1〜数 px 動いた分だけを直す。直した量は必ず答えに書く。
-
-調べる絵は書き換えない。動かすのは基準の方だけ。病変や傷の大きさの変化を消さないよう、狭い範囲だけの引き伸ばしはしない
-（となりの節 32 px との伸び縮みは 3 % ほどが「ありそう」、6 % を超えると急に重くなる、という重みで解く。一つだけが大きく動いた・太った物は、違いとして残る）。
 """
 from __future__ import annotations
 
@@ -19,7 +14,6 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 from scipy import ndimage
-
 from .work import gather, median, pulls
 
 FINE = .02               # 値の幅の 2 %：節の間をまっすぐつなぐ粗い表し方なので、雑音がこれより小さくても、これより細かくは信じない
@@ -29,6 +23,7 @@ LOST_LOOSE = 5.          # px：別の物どうしの時の、その上限。形
 STRIP = .08              # 別の物どうしで、模様の変わり方が弱い向きの強さが、強い向きのこれより小さければ「帯」。実測：溶接の帯 .01〜.03、胸 .2〜.25、鋳物 .7 以上
 LEAST = .004             # 値の幅の 0.4 %：雑音の無い絵でも、描き直し・縮小・圧縮で、これくらいは合わない
 SEEN = .9                # 重なりがこれより減る答えを選ぶ前に、動かさなくても一か所を除いて合うかを確かめる
+HIDDEN = .02             # 動かすと画面の外に出る形が、全体のこれより少なければ、動かしても何も隠れない
 PARTS = 8                # 誤差を出す時に、絵を 8×8 の区画に分ける
 SLACK = .1               # px
 LIVELY = 10.             # W の変化（2 乗）が、雑音（2 乗）のこの倍より小さい所では、場所ごとの倍を信じない
@@ -44,23 +39,17 @@ LIKE = .35               # 重ねても形の似かたがこれより低けれ�
 
 @dataclass
 class Laid:
-    M: np.ndarray            # 調べる絵の場所 → 基準の絵の場所（2×3。斜めの分を直した時は 3×3）
+    M: np.ndarray            # 調べる絵の場所 → 基準の絵の場所（2×3）
     how: str                 # そのまま・重ねた・大きさだけ合わせた・確かめられない・動かさない（位置が一つに決まらない）
     error: float             # px：四隅の、位置の誤差（1 標準偏差）
     agree: float             # -1〜1：重ねた後の、形の似かた
-    bend: np.ndarray | None = None      # ゆるやかなずれ：調べる絵の画素ごとの (右へ, 下へ) px。無ければ None
-    slack: np.ndarray | None = None     # 画素ごとの、ずれの直し残りとみなす上限 px（何枚かをまとめた時だけ、外から渡す）
-    lean: dict | None = None            # 斜めの分を直した時の、絵の真ん中でのずれ・回り・大きさと、傾き
     vague: tuple | None = None          # (基準, 調べる絵) の、振り切れた所とその縁。露出で動いて見えるので、位置の手がかりにしなかった所。除くと手がかりが足りない絵では None
     strip: tuple | None = None          # 帯のような絵（溶接など）の、帯の向き（右, 下）。帯にそった向きのずれは決まらないので、動かしていない
 
     @property
     def told(self) -> dict:
         a, b = self.M[0, 0], self.M[1, 0]
-        far = {} if self.bend is None else {"bend_px": round(float(np.hypot(self.bend[..., 0], self.bend[..., 1]).max()), 2)}
-        if self.lean is not None:
-            return {**far, "how": self.how, **self.lean, "error_px": round(float(self.error), 3), "agree": round(self.agree, 3)}
-        return {**far, "how": self.how, "shift": [round(float(v), 3) for v in self.M[:, 2]], "size": round(float(np.hypot(a, b)), 5), "turn": round(float(np.degrees(np.arctan2(b, a))), 4),
+        return {"how": self.how, "shift": [round(float(v), 3) for v in self.M[:, 2]], "size": round(float(np.hypot(a, b)), 5), "turn": round(float(np.degrees(np.arctan2(b, a))), 4),
                 "error_px": None if not np.isfinite(self.error) else round(float(self.error), 3), "agree": round(self.agree, 3)}
 
 
@@ -211,6 +200,16 @@ class _Even:
         return full(mean - times * self.mid) + full(times) * self.W
 
 
+class Fine:
+    """画素の間の値（3 次の B スプライン）。OpenCV の 3 次と Lanczos は、まっすぐな傾きの上でも、読む場所が最大 .05 px・.03 px ずれる。小数の位置を決める所では、そのずれが答えに残る"""
+
+    def __init__(self, v):
+        self.v = ndimage.spline_filter(v, order=3, mode="mirror", output=np.float32)
+
+    def __call__(self, x, y):
+        return ndimage.map_coordinates(self.v, (y, x), order=3, prefilter=False, mode="mirror", output=np.float32)
+
+
 SHIFT = np.eye(4)[:, 2:]      # ずれだけを動かす
 
 
@@ -238,8 +237,7 @@ def _refine(ref, test, ok_ref, ok_test, p, turns=30, only=None, along=None, fair
     if along is not None:
         t = x * along[0] + y * along[1]
         t = t / np.abs(t).max()
-    far = float(np.hypot(w, h) / 2)
-    spline = ndimage.spline_filter(ref, order=3, mode='mirror', output=np.float32)
+    far, fine = float(np.hypot(w, h) / 2), None
     for turn in range(turns):
         slack = max(SLACK, .6 ** turn)                                                  # px：縁のずれを、どこまで「まだ合っていないだけ」とみなすか
         u, v = p[0] * x - p[1] * y + p[2] + d[0], p[1] * x + p[0] * y + p[3] + d[1]
@@ -250,7 +248,9 @@ def _refine(ref, test, ok_ref, ok_test, p, turns=30, only=None, along=None, fair
         at = np.flatnonzero(see)
         seen = lambda q: q.ravel().take(at).astype(np.float64)                             # noqa: E731, B023
         put = lambda q, way=cv2.INTER_LINEAR: seen(cv2.remap(q, u, v, way, borderMode=cv2.BORDER_REPLICATE))          # noqa: E731, B023
-        W, X, Y = seen(ndimage.map_coordinates(spline, (v, u), order=3, prefilter=False, mode='mirror', output=np.float32)), put(gx), put(gy)
+        if slack == SLACK and fine is None:                                             # 仕上げだけ、ずれの無い読み方で
+            fine = Fine(ref)
+        W, X, Y = seen(fine(u, v)) if fine else put(ref, cv2.INTER_CUBIC), put(gx), put(gy)
         T, xs, ys = seen(test), seen(x), seen(y)
         ts = None if along is None else seen(t)
         light = (lambda w: _light(W, T, w)) if along is None else (lambda w: _light_along(W, T, w, ts))
@@ -451,13 +451,13 @@ class _Search:
         return (abs(turn) < NEAR and .8 < size < 1.25) or (self.far and .4 < size < 2.5)
 
     def _marked(self):
-        """目印の動きから出した始め方（四つの数。もとの大きさの絵で）。無ければ None"""
+        """目印の動きから出した始め方（四つの数。もとの大きさの絵で）。無ければ None。多くの目印が同じ動きだと言っているので、探す範囲（_within）では落とさない"""
         M = _marks(self.a, self.b)
         if M is None:
             return None
         q = np.float64([M[0, 0], M[1, 0]])
         c, d = (np.float64([(v.shape[1] - 1) / 2, (v.shape[0] - 1) / 2]) for v in (self.b, self.a))
-        return np.concatenate([q, M[:, :2] @ c + M[:, 2] - d]) if self._within(np.degrees(np.arctan2(q[1], q[0])), float(np.hypot(*q)) / self.still[0]) else None
+        return np.concatenate([q, M[:, :2] @ c + M[:, 2] - d])
 
     def _best(self, tries, *how):
         """始め方を一つずつ詰めて、一番よく似た答え"""
@@ -534,8 +534,21 @@ class _Search:
         動かさなくても合わない所が一か所だけなら、動かさない。変わった所を、黙って画面の外へ追い出さないため"""
         if not self.same or self.strip or _seen(self.done[pick][0], *self.now[1:]) >= SEEN:
             return None
+        if self._hides(self.done[pick][0]) < HIDDEN:
+            return None
         stay = _refine(*self.now, self.still, 1, SHIFT)
         return stay[2] if stay[1] is not None and _one_place(*self.now, (self.still,), None, max(self.sd, FINE)) else None
+
+    def _hides(self, p) -> float:
+        """その重ね方で、相手の画面の外に出て比べられなくなる形の割合（二枚のうち多い方）。まわりが一色の絵では、大きく縮めても、何も隠れない"""
+        ra, tb, oa, ob = self.now
+        M, out = _matrix(p, tb.shape, ra.shape), []
+        for v, own, other, flag in ((tb, ob, oa, cv2.WARP_INVERSE_MAP), (ra, oa > .99, np.float32(ob), 0)):
+            gx, gy = cv2.Sobel(v, cv2.CV_32F, 1, 0, scale=1 / 8), cv2.Sobel(v, cv2.CV_32F, 0, 1, scale=1 / 8)
+            clue = np.maximum(gx * gx + gy * gy - max(self.sd, LEAST) ** 2, 0) * own
+            seen = cv2.warpAffine(other, M, v.shape[::-1], flags=cv2.INTER_LINEAR | flag, borderValue=0.) > .5
+            out.append(float(clue[~seen].sum() / max(clue.sum(), 1e-12)))
+        return max(out)
 
     def finish(self, pick, vague) -> tuple:
         """最後の詰め：照明のむらを引き、振り切れた所とその縁を見ない。→ (四つの数, 共分散, 似かた, 見ない事にした所)"""
@@ -576,3 +589,37 @@ def align(ref: np.ndarray, test: np.ndarray, miss_ref: np.ndarray, miss_test: np
     if find.same and moved < max(SURE * error, .03):
         return Laid(flat, "そのまま", error, agree, vague=vague, strip=find.strip)
     return Laid(_matrix(p, b, a), "重ねた", error, agree, vague=vague, strip=find.strip)
+
+
+def lay(v: np.ndarray, miss: np.ndarray, laid: Laid, size: tuple, how: int = cv2.INTER_LANCZOS4) -> tuple[np.ndarray, np.ndarray]:
+    """(調べる絵の場所に置いた基準の値, 見えない所)。「そのまま」なら 1 画素も変えない。
+    how：画素の間の値の作り方。8 画素から作ると、4 画素（3 次）の半分以下の誤差で済み、置き直すだけで絵がくっきりする事も無い。はい・いいえの地図には、さざ波の出ない 3 次を使う"""
+    h, w = size
+    if np.array_equal(laid.M, np.eye(2, 3)) and v.shape[:2] == (h, w):
+        return v, miss
+    k = float(np.hypot(laid.M[0, 0], laid.M[1, 0]))
+    hole = miss.astype(np.float32)
+    fill = np.where(miss[..., None] if v.ndim == 3 else miss, np.nanmedian(v) if not miss.all() else 0, v)
+    if k > 1.3:                                              # 小さくなる時は、飛ばす画素が無いように先になます
+        fill = cv2.GaussianBlur(fill, (0, 0), .5 * np.sqrt(k * k - 1))
+    out = cv2.warpAffine(fill, laid.M, (w, h), flags=how | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REPLICATE)
+    gone = cv2.warpAffine(cv2.dilate(hole, np.ones((3, 3), np.uint8)), laid.M, (w, h), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderValue=1.) > .01
+    return out, gone
+
+
+def fits(ref: np.ndarray, test: np.ndarray, miss_ref: np.ndarray, miss_test: np.ndarray, laid: Laid) -> float | None:
+    """重ねた後、形のある場所のうち何割で、同じ形が見えるか（0〜1）。形のある場所が足りなければ None。
+
+    全体の似かた（agree）では、別の人物どうしの .94 と、同じ金属表面の .78 が逆になる。場所ごとに見て、どこにでもある雑音の分は引いてから数える"""
+    a, b = (cv2.GaussianBlur(one_tone(v, m), (0, 0), 1.) for v, m in ((ref, miss_ref), (test, miss_test)))
+    a, gone = lay(a, miss_ref, laid, b.shape, cv2.INTER_CUBIC)
+    see = np.float32(~(gone | miss_test))
+    mean = lambda v: cv2.GaussianBlur(np.nan_to_num(v) * see, (0, 0), max(3., max(b.shape) / 60))                                  # noqa: E731
+    n = np.maximum(mean(np.ones_like(see)), 1e-3)
+    u, v = mean(a) / n, mean(b) / n
+    uu, vv, uv = np.maximum(mean(a * a) / n - u * u, 0), np.maximum(mean(b * b) / n - v * v, 0), mean(a * b) / n - u * v
+    most = np.maximum(uu, vv)                                 # 形の強い方の値の動きと、そのうち、もう片方で説明できない分
+    left = most - np.maximum(uv, 0) ** 2 / np.maximum(np.minimum(uu, vv), 1e-12)
+    floor = max(float(np.percentile(left[n > .5], 25)), .01 ** 2) if (n > .5).any() else np.inf
+    form = (n > .5) & (most > 6 * floor)
+    return float((np.maximum(left - floor, 0) < .5 * (most - floor))[form].mean()) if form.sum() >= 50 else None
