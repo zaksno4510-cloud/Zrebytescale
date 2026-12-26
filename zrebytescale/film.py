@@ -455,7 +455,9 @@ def _draw(frames, k, method, jobs, done, **how) -> Iterator[_Drawn]:
     def draw(pic, way, whole):
         """一部だけの絵からは、ぜんたいの濃さが読めないので、whole で決まった物を使う"""
         pic = np.ascontiguousarray(pic if method == "kirei" and not way.few else np.uint8(np.rint(pic)))                     # kirei は、平均した絵の細かい値を、そのまま使える
-        return one(pic, k, method, way=way.like(whole.result()[1]) if whole else way, **how)
+        way = way.like(whole.result()[1]) if whole else way
+        with room.drawing(max(1, threads)):
+            return one(pic, k, method, way=way, **how)
 
     def finish(d, parts):
         """描けた所を、見せている絵に貼る。d：big がまだ無い物"""
@@ -479,7 +481,7 @@ def _draw(frames, k, method, jobs, done, **how) -> Iterator[_Drawn]:
                 if pool is None:
                     pool = ThreadPoolExecutor(jobs or room.at_once(NEEDS * h * w, max(1, threads)))
                     if pool._max_workers > 1:
-                        cv2.setNumThreads(1)                                     # コマどうしを同時に進めるので、1 コマの中では分けない
+                        cv2.setNumThreads(1)                                     # 1 コマの中をいくつに分けるかは、同時に描いているコマの数で決まる（room.share）
             kept = done(i) if done else None
             if kept:
                 if whole is None:

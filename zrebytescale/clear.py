@@ -2,6 +2,8 @@
 
   read    ぼけの大きさは「どんなぼけなら、この絵の波の強さの落ち方になるか」の確からしさ（周辺尤度）で読む。答えの分かる絵 8 枚では、
           σ 0.6・1.0・1.6 を、どれも 0.15 px ほどの外れで当てた。色のまだらは、明るさの平らな所の色のむらから
+          縮められた時の行き過ぎ（over）も読む。Lanczos や bicubic で縮めた絵は、輪郭のすぐ外が少し明るく（暗く）なっている。それを知らずに
+          解くと、行き過ぎを本物の細かさと取り違えて、線のまわりに白いふちを、瞳の中に輪を作る
   solve   「ぼかして縮めたら入力に戻る」ことと「絵は平らな面と切れ味のよい縁でできている」ことを、交互に満たす。前者は波の上でぴったり解ける。
           色は明るさより広くにじんでいるので、色の面だけ大きいぼけで解く。縁の判定は明るさと色で共通なので、色が線の所でそろう。
           面の中のなだらかな変化（頬の赤み・空）は、縁と分けて取っておくので、段にならない
@@ -10,6 +12,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, replace
+from functools import lru_cache
 
 import cv2
 import numpy as np
@@ -23,7 +26,10 @@ LUMA = np.float32((.299, .587, .114))
 TO = np.float32([[.299, .587, .114], [-.1687, -.3313, .5], [.5, -.4187, -.0813]])
 BACK = np.float32(np.linalg.inv(TO))
 SIDE, LOOKS, WAVES = 192, 3, 1200        # ぼけを読む升の大きさ・数、読む波の数
-QUIET = 1.5                              # 0〜255：雑音の下限。これより小さく見込むと、わずかな食い違いを追って面がざらつく
+KEEP = .3, .2                            # 1 px あたり：これより低い波は、JPEG（画質 40 から）や動画（crf 28 まで）でも残る
+KEEN, STRONG, REACH = .5, (40., 24.), 6  # いちばん鋭い縁の 1 px の段差 × ぼけ（画素の分も足した物）。0〜255：強い縁と見なす段差（足りなければ、次を使う）。px：縁を片側へたどる長さ
+SOME, BLURRED, MATCH = 60, (.75, .95), 1.3                               # 縁の読みに要る縁の数。px：いちばん鋭い所の縁もこれより甘ければ、ぼけた絵（間は、なだらかに移る）。波の読みと縁の読みの違いが、この倍までなら合っている
+QUIET, STILL = 1.5, .5                   # 0〜255：雑音の下限。これより小さく見込むと、わずかな食い違いを追って面がざらつく。STILL は、線や縁のそばだけを解き直す時の下限
 SOFTEST, SHARPEST = 2.4, .15             # px：解くぼけの範囲
 STEPS = (.0003, .002, .012, .064)        # 縁の判定を、少しずつ厳しくする
 TURNS, POWER = 3, .4
@@ -33,12 +39,15 @@ SPOT, SPECK = 1.6, .8                    # px：色のまだらの、ひとつ�
 EVENLY, OWNED = .83, .47                 # いちばん静かな升と、ふつうの升の、色のむらの比：まだらだけの絵で .83、細かい絵柄だけの絵では .47 まで
 WIDEST = 3.2                             # px：解く色のにじみの上限
 PRESSED = 1.15                           # px：JPEG や動画が、色だけに足すにじみ（画質 40〜92 の絵 6 枚で決めた）
-PAIRED, COLOURED = .3, 40                # となりの px との色の差が、ひとつおきにだけある：小さい方が、大きい方のこの割合より少ない。それを見るのに要る、色の境の数
+PAIRED, COLOURED = .16, 200              # となりの px との色の差が、ひとつおきにだけある：小さい方が、大きい方のこの割合より少ない。それを見るのに要る、色の境の数
+SQUARED = .07                            # 8×8 の升にそろえた時だけ、細かい波が 0 になる割合がこれより多ければ、JPEG（圧縮していない絵は .03 まで、JPEG は画質 95 でも .2 から）
 ROUND, ALIKE = 20, (8., 9., 1.2)         # px：まだらをならす広さ。0〜255：同じと見なす明るさ・色の差。px：先に色だけならす幅
 CEL = .08, .2                            # 平らな塗りの割合が、これより少なければ塗りの絵、多ければセル塗り・字の絵
-OWN, FADE = .3, (.35, .5)                # px：ぼけの無い絵でも、波の読みはこのくらいに出る（二乗で引く）。塗りの絵で引くのは、読みがこの範囲より小さい時だけ
-CLEAN, SPREAD, TIGHT = 60, .18, .45      # 縁の幅を信じるのに要る縁の数。ぼけの無い縁の、変化の広がり（px²。画素の分）。ぼけがこれより大きければ、波の読みの方を使う
-LINES, SLIM = 40, .35                    # 同じく、細い線の太り方を信じるのに要る数と、その上限
+OWN, FADE = .35, (.4, .8)                # px：ぼけの無い絵でも、読みはこのくらいに出る（二乗で引く）。引くのは、読みがこの範囲より小さい時だけ
+LINES, SLIM = 40, .35                    # 細い線の太り方を信じるのに要る線の数。px：ぼけがこれより大きければ、波の読みの方を使う
+NARROW = 1.25                            # ぼけは、いちばん鋭い縁の幅から画素の分を引いた物の、この倍まで
+NEARBY, AGAIN = (1.5, 6.), (.45, .75)    # firmer：0〜255：この傾きから先を、線や縁のそばと見る。px：ぼけがこの範囲をこえたら使う（間は、なだらかに移る。小さなぼけは、読みの外れが響くので控えめに）
+CELLS, TURN, OVERS = 24, 9, (0., .25, .5, .75, 1.)                       # 行き過ぎを読む時の、波の升の数・向きの区切り・試す量
 
 
 def ycc(a: np.ndarray) -> np.ndarray:
@@ -62,6 +71,9 @@ class Dirt:
     blots: float         # 色のまだら（0〜255）
     jpeg: float          # JPEG のます目の跡（0〜1）
     paired: float = 0.   # 1：色が 2×2 px ずつ同じ値で並んでいる（動画の、半分の細かさの色を、そのまま引き伸ばした物）
+    pressed: float = 0.  # 1：圧縮された絵（JPEG や動画。細かい波が消えている）
+    over: float = 0.     # 縮められた時の、輪郭の行き過ぎ（0：面の平均で縮めた絵、.5：bicubic くらい、1：Lanczos）
+    fine: float = QUIET  # 線や縁のそばを、もう一度強く解く時に見込む雑音（firmer）。測ったまま。noise の方は、面がざらつかないように、下限を付けた物
 
     def dict(self) -> dict:
         return {k: round(float(v), 2) for k, v in asdict(self).items()}
@@ -71,6 +83,76 @@ def _box(q, k):
     """k 倍の細かさの波が、k px の平均でどれだけ弱まるか"""
     z = np.where(np.abs(q) < 1e-9, 1., np.pi * q)
     return np.where(np.abs(q) < 1e-9, 1., np.sin(z) / (k * np.sin(z / k)))
+
+
+@lru_cache(4)
+def _lanczos(k):
+    """k 倍の細かさの画素から 1 px を作る、Lanczos の重み（1 px あたりの位置, 重み）"""
+    x = (np.arange(6 * k) + .5) / k - 3
+    w = np.sinc(x) * np.sinc(x / 3)
+    return x, w / w.sum()
+
+
+def _passed(q, k, over=0.):
+    """k 倍の細かさの波（入力の 1 px あたり q）が、縮めた後にどれだけ残るか"""
+    flat = _box(q, k)
+    if over <= 0:
+        return flat
+    x, w = _lanczos(k)
+    return (1 - over) * flat + over * (np.cos(2 * np.pi * np.asarray(q, np.float64)[..., None] * x) @ w)
+
+
+def shrink(q: np.ndarray, blur: float, over: float = 0.) -> np.ndarray:
+    """2 倍の細かさの絵 q を、ぼかして（σ blur、縮めた後の px）縮めた絵。solve が思い描いているのと、同じ縮め方"""
+    if over <= 0:
+        return cv2.resize(soft(q, blur * 2), (q.shape[1] // 2, q.shape[0] // 2), interpolation=cv2.INTER_AREA).reshape(q.shape[0] // 2, q.shape[1] // 2, *q.shape[2:])
+    w = over * _lanczos(2)[1]
+    w[5:7] += (1 - over) / 2
+    if blur > .03:
+        r = int(np.ceil(6 * blur)) + 1
+        g = np.exp(-(np.arange(-r, r + 1) / (2 * blur)) ** 2 / 2)
+        w = np.convolve(w, g / g.sum())
+    w, at = np.float32(w), (len(w) // 2 - 1,) * 2
+    return cv2.sepFilter2D(np.float32(q), cv2.CV_32F, w, w, anchor=at, borderType=cv2.BORDER_REFLECT_101)[::2, ::2].reshape(q.shape[0] // 2, q.shape[1] // 2, *q.shape[2:])
+
+
+def _shrunk(looks, noise) -> float:
+    """縮められた時の行き過ぎ（Dirt.over）を、波の強さから読む。面の平均で縮めた絵の波は、細かいほどなだらかに弱まる。Lanczos や bicubic で
+    縮めた絵の波は、中ほどまで弱まらず、いちばん細かい所で急に落ちる。絵の線の向きのかたよりに引かれないよう、波の強さは向きごとに自由にして比べる"""
+    power = many = 0.
+    for t in looks:
+        h, w = t.shape
+        win = np.float32(np.outer(np.hanning(h), np.hanning(w)))
+        F = np.abs(np.fft.rfft2((t - t.mean()) * win / np.sqrt((win ** 2).mean()))) ** 2 / (h * w)
+        i, j = (np.minimum((np.abs(q) * 2 * CELLS).astype(int), CELLS - 1) for q in (np.fft.fftfreq(h), np.fft.rfftfreq(w)))
+        at = (i[:, None] * CELLS + j[None]).ravel()
+        power, many = power + np.bincount(at, F.ravel(), CELLS ** 2), many + np.bincount(at, minlength=CELLS ** 2)
+    fy, fx = (q.ravel() for q in np.meshgrid(*[(np.arange(CELLS) + .5) / (2 * CELLS)] * 2, indexing="ij"))
+    go = (np.hypot(fy, fx) > .07) & (many > 0)
+    p, n, fy, fx = power[go] / many[go], many[go], fy[go], fx[go]
+    turn = np.minimum((np.arctan2(fy, fx) / (np.pi / 2) * TURN).astype(int), TURN - 1)
+    Y, X = np.stack([fy, fy, 1 - fy, 1 - fy]), np.stack([fx, 1 - fx, fx, 1 - fx])                       # 縮めると重なる波
+    r2, all_ = Y ** 2 + X ** 2, np.maximum(np.bincount(turn, n, TURN), 1)
+
+    def cost(u, A):
+        s, b, ln = u
+        own, base = np.exp(2 * ln), (r2 ** (-b / 2) * A * np.exp(-4 * np.pi ** 2 * s * s * r2)).sum(0)
+        g = np.bincount(turn, n * np.maximum(p - own, .05 * p) / base, TURN) / all_
+        for _ in range(3):                                                        # 向きごとの強さ
+            v = g[turn] * base + own
+            z = g[turn] * base / v
+            g = np.maximum(np.bincount(turn, n * z * g[turn] * (1 - z + z * p / v), TURN) / np.maximum(np.bincount(turn, n * z, TURN), 1e-9), 1e-9)
+        v = g[turn] * base + own
+        return float((n * (p / v + np.log(v))).sum()) + ((b - 2.8) / .7) ** 2 * 2 + ((ln - np.log(noise)) / .5) ** 2
+    seen = [min((minimize(cost, (s, 2.8, np.log(noise)), args=(np.abs(_passed(Y, 2, a) * _passed(X, 2, a)) ** 2,), method="Nelder-Mead", options=dict(maxiter=150, xatol=.01, fatol=.05))
+                 for s in (.3, .9)), key=lambda o: o.fun) for a in OVERS]
+    fun = [o.fun for o in seen]
+    i = int(np.argmin(fun))
+    over = OVERS[i]
+    if 0 < i < len(OVERS) - 1:                                                      # となりとの差から、間を読む
+        lo, mid, hi = fun[i - 1:i + 2]
+        over += OVERS[1] * .5 * (lo - hi) / max(lo - 2 * mid + hi, 1e-9)
+    return over
 
 
 def _busy(y, side=SIDE, many=LOOKS):
@@ -91,8 +173,9 @@ def _busy(y, side=SIDE, many=LOOKS):
     return [y[j:j + a, i:i + b] for j, i in out]
 
 
-def _blur_of(y, noise):
-    """(ぼけ σ, 雑音)。2 倍の細かさの絵が、強さ exp(c)·f^-b の波でできているとして、それがぼけて縮んで、この絵になる確からしさを最大にする"""
+def _blur_of(y, noise, top=1., over=0.):
+    """(ぼけ σ, 雑音)。2 倍の細かさの絵が、強さ exp(c)·f^-b の波でできているとして、それがぼけて縮んで、この絵になる確からしさを最大にする。
+    top：読む波の細かさの上限（入力の 1 px あたり）"""
     k = 2
     h, w = y.shape
     win = np.float32(np.outer(np.hanning(h), np.hanning(w)))
@@ -100,12 +183,12 @@ def _blur_of(y, noise):
     F = (np.fft.fft2((y - y.mean()) * win) / np.sqrt(h * w)).ravel()
     fy, fx = np.fft.fftfreq(h * k) * k, np.fft.fftfreq(w * k) * k                 # 入力の 1 px あたりの波
     r = np.hypot(np.fft.fftfreq(h)[:, None], np.fft.fftfreq(w)[None]).ravel()
-    go = np.flatnonzero(r > .04)
+    go = np.flatnonzero((r > .04) & (r < top))
     go = np.random.default_rng(0).choice(go, min(WAVES, len(go)), replace=False)
     j, i = np.divmod(go, w)
     Y = np.stack([fy[j + a * h] for a in range(k) for _ in range(k)])             # 縮めると重なる、k×k 個の波
     X = np.stack([fx[i + b * w] for _ in range(k) for b in range(k)])
-    A = np.abs(_box(Y, k) * _box(X, k)) ** 2
+    A = np.abs(_passed(Y, k, over) * _passed(X, k, over)) ** 2
     r2, f2 = Y ** 2 + X ** 2, np.abs(F[go]) ** 2
 
     def cost(t):
@@ -113,7 +196,7 @@ def _blur_of(y, noise):
         v = (np.exp(c) * (r2 + 1e-3) ** (-b / 2) * A * np.exp(-4 * np.pi ** 2 * s * s * r2)).sum(0) + np.exp(2 * ln)
         return float((f2 / v + np.log(v)).mean()) + (((b - 2.8) / .5) ** 2 * 2 + ((ln - np.log(noise)) / .3) ** 2) / len(go)
     best = None
-    for s in (.4, 1.1):
+    for s in (.4, 1.1) if top == 1 else (.4, 1.1, 2.):
         p = np.float64((s, 5., 2.8, np.log(noise)))
         start = np.stack([p, p + (.25, 0, 0, 0), p + (0, 2, 0, 0), p + (0, 0, .4, 0), p + (0, 0, 0, .3)])
         o = minimize(cost, p, method="Nelder-Mead", options=dict(maxiter=120, xatol=.01, fatol=5e-4, initial_simplex=start))
@@ -121,39 +204,67 @@ def _blur_of(y, noise):
     return abs(float(best.x[0])), float(np.exp(best.x[3]))
 
 
-def _less(blur, cel, clean):
-    """波の読みから、ぼけの無い絵でも出る分を引く。塗りの絵で、はっきりぼけた・汚れた物では引かない（少し強めに解いた方が、答えに近い）"""
-    much = max(cel, clean * float(np.clip((FADE[1] - blur) / (FADE[1] - FADE[0]), 0, 1)))
-    return float(np.sqrt(max(blur ** 2 - much * OWN ** 2, 0)))
+def _kept(looks, noise, over=0.):
+    """ぼけ σ を、圧縮で消えない、低い波だけで読む。JPEG や動画は細かい波から捨てるので、全部の波で読むと、ぼけた絵ほど「鋭い」と読み違える"""
+    return max(float(np.median([_blur_of(t, noise, top, over)[0] for t in looks])) for top in KEEP)
 
 
-def _step(y, noise, r=3):
-    """ぼけ σ（上限）を、縁の幅から直に測る：両側が平らな、まっすぐな段の縁だけを集め、変化の広がり（分散）から画素の分を引く。
-    縁のはっきりした絵ではほとんど正確で、塗りの絵では、いちばんはっきりした縁でもこれより甘い、という上限になる。縁が足りない・ぼけが大きい時は None"""
-    out = []
+def _keen(y):
+    """ぼけ σ を、鋭い縁から：一続きに上がる（下がる）所の、いちばん急な 1 px が、段差ぜんたいの何割を受け持つか。鋭いほど大きく、JPEG・動画・雑音でも
+    ほとんど変わらない。その 9 割の所で読む。縁が足りなければ None"""
+    seen = []
     for a in (y, np.ascontiguousarray(y.T)):
         d = a[:, 1:] - a[:, :-1]
-        if d.shape[1] < 2 * r + 3:
-            return None
-        slope = cv2.Sobel(a, cv2.CV_32F, 0, 1)[:, r:-r - 1]
-        across = cv2.Sobel(a, cv2.CV_32F, 1, 0)[:, r:-r - 1]
-        rise, far = a[:, 2 * r + 1:] - a[:, :-2 * r - 1], np.abs(d)
-        high = np.abs(rise)
-        here = far[:, r:-r]
-        go = (high > max(24, 14 * noise)) & (np.abs(slope) < .2 * np.abs(across)) & (here >= cv2.dilate(far, np.ones((1, 2 * r + 1), np.uint8))[:, r:-r])
-        go &= far[:, :-2 * r] + far[:, 2 * r:] < .03 * high + 1.2 * noise
-        j, i = np.nonzero(go)
-        w = d[j[:, None], i[:, None] + np.arange(2 * r + 1)] / rise[j, i][:, None]
-        w = w[np.abs(w).sum(1) < 1.06 + 1.6 * noise / high[j, i]]                 # 行ったり来たりしない（線ではなく、段）
-        at = np.arange(-r, r + 1)
-        out.append(w @ (at * at) - (w @ at) ** 2)
-    v = np.concatenate(out)
-    got = float(np.sqrt(max(np.median(v) - SPREAD, 0))) if len(v) >= CLEAN else TIGHT
-    return got if got < TIGHT else None
+        if d.shape[1] < 2 * REACH + 3:
+            continue
+        m = np.abs(d)
+        top = (m >= np.roll(m, 1, 1)) & (m > np.roll(m, -1, 1)) & (m > STRONG[-1] / 8)
+        top[:, :REACH] = top[:, -REACH:] = False
+        j, i = np.nonzero(top)
+        sign, high = np.sign(d[j, i]), m[j, i].copy()
+        for side in (-1, 1):
+            on = np.ones(len(j), bool)
+            for n in range(1, REACH + 1):
+                v = d[j, i + side * n] * sign
+                on &= v > 0
+                high += np.where(on, v, 0)
+        seen.append(np.stack([m[j, i] / high, high]))
+    share, high = np.hstack(seen) if seen else np.zeros((2, 0))
+    for least in STRONG:
+        if (high > least).sum() >= SOME:
+            return float(np.sqrt(max((KEEN / np.quantile(share[high > least], .9)) ** 2 - 1 / 12, 0)))
+    return None
 
 
-def _thin(y, noise, r=3):
-    """同じく、細い線の太り方から：両側が同じ明るさで平らな、まっすぐな線だけを集め、変化の広がりから、画素の分と、線の太さの分（いちばん濃い線と同じ色だった時の太さ）を引く"""
+def _squares(y) -> float:
+    """JPEG の証拠：8×8 の升にそろえた時と、ずらした時の、細かい波が 0 になっている割合の差"""
+    wave = np.float32([[np.sqrt((1 + (u > 0)) / 8) * np.cos((2 * x + 1) * u * np.pi / 16) for x in range(8)] for u in range(8)])
+    fine, seen = np.add.outer(np.arange(8), np.arange(8)) >= 6, []
+    for at in (0, 3, 4, 5):
+        a = y[at:, at:]
+        h, w = a.shape[0] // 8, a.shape[1] // 8
+        b = a[:h * 8, :w * 8].reshape(h, 8, w, 8).transpose(0, 2, 1, 3).reshape(-1, 8, 8)
+        b = b[np.ptp(b.reshape(-1, 64), 1) > 12]                                  # 平らな升は、どちらでも 0
+        if len(b) < SOME:
+            return 0.
+        c = np.abs(wave @ b[np.linspace(0, len(b) - 1, min(len(b), 6000)).astype(int)] @ wave.T)
+        seen.append(float((c[:, fine] < 1).mean()))
+    return seen[0] - max(seen[1:])
+
+
+def _fall(x, lo, hi):
+    """lo までは 1、hi から先は 0"""
+    return float(np.clip((hi - x) / (hi - lo), 0, 1))
+
+
+def _own(blur, much):
+    """読みから、ぼけの無い絵でも出る分を引く。はっきりぼけた物では、読みはそのままで正しいので、引かない"""
+    return float(np.sqrt(max(blur ** 2 - much * _fall(blur, *FADE) * OWN ** 2, 0)))
+
+
+def _thin(y, noise, over=0., r=3):
+    """ぼけ σ（上限）を、細い線の太り方から直に測る：両側が同じ明るさで平らな、まっすぐな線だけを集め、変化の広がり（分散）から、画素の分と、
+    線の太さの分（いちばん濃い線と同じ色だった時の太さ）を引く。線が足りない・ぼけが大きい時は None"""
     at, out = np.arange(-r, r + 1), {1: [], -1: []}
     for a in (y, np.ascontiguousarray(y.T)):
         if min(a.shape) < 2 * r + 3:
@@ -175,7 +286,7 @@ def _thin(y, noise, r=3):
             out[s].append(v[sign[ok] == s])
     v = [np.concatenate(q) for q in out.values()]
     v = np.concatenate([q[:, 0] - np.minimum(q[:, 1] / np.quantile(q[:, 2], .98), 3) ** 2 / 12 for q in v if len(q)] or [np.zeros(0)])
-    got = float(np.sqrt(max(np.median(v) - 1 / 12, 0))) if len(v) >= LINES else SLIM
+    got = float(np.sqrt(max(np.median(v) - (1 - over) / 12, 0))) if len(v) >= LINES else SLIM
     return 1.15 * got if got < SLIM else None                                        # 1.15：窓の外へ広がった分
 
 
@@ -219,14 +330,14 @@ def _blots(y, c) -> float:
     return float(max(b / .36 * np.clip((b - .8) / .3, 0, 1) * e for b, e in seen))        # .36：広がり 1.6 px のまだらが、この読み方で残る割合
 
 
-def _bleed_of(c) -> float:
+def _bleed_of(c, over=0.) -> float:
     """色のぼけ（σ、px）。明るさと同じ読み方を、縁の多い方の色の面に使う。c：(h, w, 2)"""
     much = [float(np.hypot(cv2.Sobel(q, cv2.CV_32F, 1, 0), cv2.Sobel(q, cv2.CV_32F, 0, 1)).mean()) for q in (c[..., 0], c[..., 1])]
     if max(much) < .4:                                                            # 色の縁が無い（白黒の絵など）
         return 0.
     q = np.ascontiguousarray(c[..., int(np.argmax(much))]) * 2                    # 色の差は明るさより小さいので、倍にして読む
     noise = max(float(noise_of(np.repeat(q[..., None], 3, 2))) / 1.3, .7)
-    return float(np.median([_blur_of(t, noise)[0] for t in _busy(q)]))
+    return float(np.median([_blur_of(t, noise, over=over)[0] for t in _busy(q)]))
 
 
 def _paired(c) -> bool:
@@ -260,20 +371,29 @@ def read(pic: np.ndarray) -> Dirt:
     paired = _paired(Y[..., 1:])
     if paired:
         _unpair(Y)
-    rough = noise_of(f)
-    seen = [_blur_of(t, max(rough / 1.3, .5)) for t in _busy(y)]
-    blur, noise = (float(np.median(q)) for q in zip(*seen))
+    rough, looks = noise_of(f), _busy(y)
+    many = _busy(y, many=3 * LOOKS)
+    over, edges = _shrunk(many, max(rough / 1.3, .5)), sorted((q, i) for i, q in enumerate(map(_keen, many)) if q is not None)
+    wave, noise = (float(np.median(q)) for q in zip(*(_blur_of(t, max(rough / 1.3, .5), over=over) for t in looks)))
     jpeg = float(np.clip((blocks_of(f) - BLOCKS) / .3, 0, 1))
     cel = float(np.clip((flat_share(y) - CEL[0]) / (CEL[1] - CEL[0]), 0, 1))
     m = _blots(y, (Y[..., 1], Y[..., 2]))
-    blur = min(q for q in (_less(blur, cel, (1 - jpeg) * (1 - min(m / 2.5, 1))), _step(y, rough), _thin(y, rough)) if q is not None)
-    blur = float(np.clip(blur + .2 * jpeg, SHARPEST, SOFTEST))                    # ます目の圧縮は、線のまわりに細かい汚れを足すので、ぼけが小さめに出る
+    narrow = NARROW * np.sqrt(max(edges[0][0] ** 2 - KEEN ** 2 + 1 / 12, 0)) if edges else None
+    blur = min(q for q in (_own(wave, max(cel, (1 - jpeg) * (1 - min(m / 2.5, 1)))), _thin(y, rough, over), narrow) if q is not None)
+    pressed = paired or _squares(y) > SQUARED
+    if pressed:                                                                   # 圧縮で細かい波が消えた絵では、波の読みを、いちばん鋭い所の縁と突き合わせる
+        if edges and edges[0][0] > BLURRED[0] and blur < edges[0][0] / MATCH:
+            sharp = edges[0][0]
+            kept = min(max(_kept([many[i] for _, i in edges[:LOOKS]], max(rough / 1.3, .5), over), sharp / MATCH), sharp)
+            blur += (kept - blur) * min((sharp - BLURRED[0]) / (BLURRED[1] - BLURRED[0]), 1)
+    blur = float(np.clip(blur, SHARPEST, SOFTEST))
     bleed = float(np.hypot(blur, max(1.6 * min(m / 2.5, 1), PRESSED * max(min(2 * jpeg, 1), paired))))
     if m < SPECK and jpeg < .3:                                                   # まだらや JPEG の汚れの無い絵なら、色のにじみも直に読める
-        got = _bleed_of(Y[..., 1:])
+        got = _bleed_of(Y[..., 1:], over)
         bleed = max(bleed, min(got, WIDEST)) if got > max(blur, OWN) + .3 else bleed
     m = max(m, 2.5 * jpeg)
-    return Dirt(blur, max(noise * 1.2, QUIET + 3 * min(m / 2.5, 1)), bleed, m, jpeg, float(paired))          # 色の傷んだ絵は、明るさもざらついている
+    much = max(noise * 1.2, QUIET + 3 * min(m / 2.5, 1))                          # 色の傷んだ絵は、明るさもざらついている
+    return Dirt(blur, much, bleed, m, jpeg, float(paired), float(pressed), over, max(.7 * much if pressed or m > SPECK else noise, STILL))
 
 
 def even(pic: np.ndarray, dirt: Dirt) -> tuple[np.ndarray, Dirt]:
@@ -299,13 +419,13 @@ def gaps(X):
 class Wave:
     """縮め＋ぼけの逆を、波の上でぴったり解く。f：(h, w, 面)。blur・noise・blots：面ごと。実数の絵なので、波は半分だけ持つ"""
 
-    def __init__(s, f, k, blur, noise, blots=None):
+    def __init__(s, f, k, blur, noise, blots=None, over=0.):
         s.k = k
         s.h, s.w = f.shape[:2]
         H, W = s.h * k, s.w * k
         fy, fx = np.fft.fftfreq(H)[:, None] * k, np.fft.rfftfreq(W)[None] * k
         r2, c = fy ** 2 + fx ** 2, (k - 1) / 2 / k
-        base = _box(fy, k) * _box(fx, k) * np.exp(2j * np.pi * (fy + fx) * c)
+        base = _passed(fy, k, over) * _passed(fx, k, over) * np.exp(2j * np.pi * (fy + fx) * c)
         s.A = np.complex64(np.stack([base * np.exp(-2 * np.pi ** 2 * b * b * r2) for b in blur], -1))
         s.D = np.float32(4 - 2 * np.cos(2 * np.pi * fy / k) - 2 * np.cos(2 * np.pi * fx / k))
         at = np.arange(s.w // 2 + 1) + s.w * np.arange(k)[:, None]                 # 細かい波の列 → 入力の波の列（右半分は、裏返しの共役）
@@ -387,11 +507,11 @@ class Proof:
         return np.clip(X, np.minimum(s.low, c - s.down), np.maximum(s.high, o + s.up))
 
 
-def solve(pic: np.ndarray, dirt: Dirt, k: int = 2, flat: float = .1, start: np.ndarray | None = None, steps=STEPS, turns: int = TURNS) -> np.ndarray:
+def solve(pic: np.ndarray, dirt: Dirt, k: int = 2, flat=.1, start: np.ndarray | None = None, steps=STEPS, turns: int = TURNS, quiet: float = QUIET) -> np.ndarray:
     """k 倍の細かさで、ぼけ・にじみ・まだらを解いた絵（ふちの 16 px ほどは当てにならないので、広めに渡して切る）。
-    flat：面を平らにする強さ。start：解き始めの絵（無ければ、なめらかに拡大した入力）"""
+    flat：面を平らにする強さ（px ごとでもよい）。start：解き始めの絵（無ければ、なめらかに拡大した入力）。quiet：色の雑音の下限"""
     f = ycc(pic)
-    S = Wave(f, k, (dirt.blur, dirt.bleed, dirt.bleed), (dirt.noise, max(dirt.noise * .8, QUIET), max(dirt.noise * .8, QUIET)), (0, dirt.blots, dirt.blots))
+    S = Wave(f, k, (dirt.blur, dirt.bleed, dirt.bleed), (dirt.noise, max(dirt.noise * .8, quiet), max(dirt.noise * .8, quiet)), (0, dirt.blots, dirt.blots), dirt.over)
     X = cv2.resize(f, None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC) if start is None else ycc(start)
     proof = Proof(pic, k, dirt)
     for be in steps:
@@ -404,3 +524,16 @@ def solve(pic: np.ndarray, dirt: Dirt, k: int = 2, flat: float = .1, start: np.n
             x, y = x * t + sx, y * t + sy
             X = S.solve(be * S.D + HOLD, be * (np.roll(x, 1, 1) - x + np.roll(y, 1, 0) - y) + HOLD * X)
     return np.clip(rgb(proof.cut(X)), 0, 255)
+
+
+def firmer(pic: np.ndarray, dirt: Dirt, start: np.ndarray, k: int = 2) -> np.ndarray:
+    """二度目。start：一度解いた絵。そこで線や縁のあった所のそばだけ、雑音を測ったまま（dirt.fine）に小さく見込んで、入力にもっと強く合わせて解き直す。
+    面の中は、平らにする強さが前と変わらないので、ざらつかない。ぼけの無い絵では、そのまま返す"""
+    much, noise = 1 - _fall(dirt.blur, *AGAIN), min(dirt.fine, dirt.noise)
+    noise = dirt.noise * (noise / dirt.noise) ** much
+    if noise > .95 * dirt.noise:
+        return start
+    g = soft(np.float32(start) @ LUMA, .5 * k)
+    g = cv2.dilate(np.hypot(cv2.Sobel(g, cv2.CV_32F, 1, 0), cv2.Sobel(g, cv2.CV_32F, 0, 1)) * (k / 8), np.ones((2 * k + 1,) * 2, np.uint8))
+    near = np.clip((soft(g, k) - NEARBY[0]) / (NEARBY[1] - NEARBY[0]), 0, 1)[..., None]
+    return solve(pic, replace(dirt, noise=noise), k, .1 * ((dirt.noise / noise) ** 2 * (1 - near) + near), start, STEPS[1:], 2, noise)

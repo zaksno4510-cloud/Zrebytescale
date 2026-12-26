@@ -2,9 +2,11 @@
 
 正確に元へ戻すより、見た目のきれいさを取る方法。塗りの透明感はそのままに、線はなめらかに細く濃く、色は線の所でそろえる。
   1. 元の大きさ  引き伸ばされた絵なら、元の小ささを見抜いて、そこから始める（段々を強めないため）
+                 ひどくぼけた絵も、ぼけで消えた細かさの分だけ縮めてから解く（失う物は無く、雑音が減り、速い）
   2. 傷みを読む  ぼけ・雑音・色のにじみ・まだら・JPEG の汚れ（clear.read）
   3. 解く        2 倍の細かさで、ぼけとにじみを逆算する（clear.solve）。線画・セル塗り・字の絵は、いちど仕上げた絵から始めて、
-                 もう一度解く（細い線の濃さと位置が、はっきり正しくなる。塗りの絵では変わらないので、一度だけ）
+                 もう一度解く（細い線の濃さと位置が、はっきり正しくなる。塗りの絵では変わらないので、一度だけ）。ぼけた絵は、
+                 線のそばだけを、さらに強く解く（clear.firmer）
   4. 字          小さな字の並ぶ所は、紙とインクの二色しかないものとして解き直す（lettering）
   5. 仕上げ      4 倍の細かさで、線の流れをそろえ、線を入れ、境を立てる（inking.finish）
   6. 大きさ      頼まれた大きさにする。1 倍（大きさはそのまま、直すだけ）でもよい
@@ -19,8 +21,8 @@ import cv2
 import numpy as np
 
 from . import inking as IK
-from . import lettering
-from .clear import CEL, LUMA, STEPS, Dirt, Proof, even, flat_share, read, solve
+from . import lettering, room
+from .clear import AGAIN, CEL, LUMA, STEPS, Dirt, Proof, even, firmer, flat_share, read, solve
 
 TILE, EDGE = 176, 24                     # 入力の px：いちどに解く升と、まわりに付けて後で落とす分
 STRETCHED = (4 / 3, 1.5, 1.75, 2., 2.5, 3., 4., 5., 6.)      # 引き伸ばしと疑う倍率
@@ -30,6 +32,11 @@ LEAST = 48                               # px：元の小ささの、短い辺�
 KERNELS = (cv2.INTER_CUBIC, cv2.INTER_LINEAR, cv2.INTER_LANCZOS4, cv2.INTER_NEAREST)
 NEAR = .7                                # 16 倍から先は線が何画素もあるので、頼まれた大きさの 7 割まで描けば、残りは引き伸ばすだけで足りる
 ENDS = (.003, .997)                      # この絵のいちばん濃いインク・いちばん明るい所と見なす、明るさの順位
+WIDE, ROOMY = 2.1, 1.2                   # px：これより広いぼけは、縮めてから解く。縮めた後にも残しておくぼけ
+SHRUNK = (2, 3, 4, 5, 6, 8, 10, 12, 16)  # 縮める倍率
+READS, AGREE = (.45, 1.7), 1.3           # px：ぼけを信じる読みの範囲。縮め方を変えても、読みの違いがこの倍までなら、本物のぼけ（雲のような、もともと柔らかい絵は、縮めても同じだけ柔らかい）
+MESSY = .3                               # JPEG のます目の跡がこれより強ければ、鋭く読めても、ひどいぼけを疑う
+INKED, FROM = (2.5, 1.5), (.95, 1.2)     # ぼけた絵で、暗い線・明るい線を、何分の一まで細くするか。px：ぼけがこの範囲をこえたら（間は、なだらかに移る）
 
 
 @dataclass
@@ -39,6 +46,7 @@ class Way:
     stretched: float = 1.                # 引き伸ばされた倍率
     cel: bool | None = None              # 線画・セル塗り・字の絵か（None：絵から決める）
     ends: tuple | None = None            # この絵の、いちばん濃いインク・いちばん明るい所の明るさ（None：絵から読む）
+    wide: int = 1                        # ひどいぼけのために縮める倍率（stretched に含む）
 
 
 def _resize(a, size, how):
@@ -78,6 +86,30 @@ def stretch_of(pic: np.ndarray) -> float:
     return 1.
 
 
+def _less(f, m):
+    """m 分の一に縮めた絵"""
+    return _resize(f, (max(1, round(f.shape[1] / m)), max(1, round(f.shape[0] / m))), cv2.INTER_AREA) if m > 1 else f
+
+
+def wide_of(f: np.ndarray, dirt: Dirt) -> tuple[int, float]:
+    """(ひどくぼけた絵なら、解く前に縮める倍率。でなければ 1, ぼけの σ px)。dirt：そのままの大きさで読んだ傷み。
+    大きなぼけは、そのままでは読み切れず、JPEG の汚れがあると「鋭い」と読み違える。何分の一かに縮めて読めば、どちらも正しく読める"""
+    soft_, seen, found = dirt.blur >= WIDE, {}, None
+    for n in (2, 3, 4, 6, 8, 12, 16) if soft_ or dirt.jpeg > MESSY else ():
+        if found or min(f.shape[:2]) < LEAST / 2 * n:
+            break
+        b = read(_less(f, n)).blur
+        if READS[0] < b < READS[1]:
+            seen[n] = b * n
+            twice = seen.get(n / 2, 0)
+            found = twice if max(twice, b * n) < AGREE * min(twice, b * n) else None                 # 半分の大きさでも、同じ答えになった
+    if not found and soft_ and seen and max(seen.values()) < 1.2 * min(seen.values()):                 # 小さな絵で、半分の大きさまでは読めない時
+        found = next(iter(seen.values()))
+    if not found or found < WIDE:
+        return 1, found or dirt.blur
+    return max((m for m in SHRUNK if found / m >= ROOMY and min(f.shape[:2]) >= LEAST / 2 * m), default=1), found
+
+
 def _tiles(h, w):
     """(升の始まり, 終わり) の並び。小さな余りは、となりの升に含める"""
     def cut(n):
@@ -89,8 +121,7 @@ def _tiles(h, w):
 
 def _each(work, h, w, threads):
     """升ごとに work(升) を、いくつか同時に"""
-    was = cv2.getNumThreads()
-    n = max(1, was if threads is None else threads)
+    was, n = cv2.getNumThreads(), max(1, threads or room.share())
     cv2.setNumThreads(1)
     try:
         with ThreadPoolExecutor(n) as ex:
@@ -117,19 +148,20 @@ def _paint(f, dirt, need, threads, text, told, cel=None, ends=None):
     h, w = f.shape[:2]
     again = is_cel(f) if cel is None else cel                    # 線画・セル塗り・字の絵
     f, dirt = even(f, dirt)
+    dark, light = (a + (b - a) * IK.ramp(dirt.blur, *FROM) for a, b in zip((IK.DARK, IK.LIGHT), INKED))
     e, two = EDGE, np.empty((2 * h, 2 * w, 3), np.float16)       # 途中の絵は、半分の細かさの小数で持つ（0〜255 で .1 ほどの差。4K の絵でメモリが半分になる）
 
     def drawn(at, X, k, rounds):
         """升ひとつの仕上げ。X：2 倍の細かさの絵 → k 倍"""
         p = _piece(f, *at)
         X = X if k == 2 else cv2.resize(X, None, fx=k // 2, fy=k // 2, interpolation=cv2.INTER_CUBIC)
-        return IK.finish(X, p, dirt.blur, dirt.noise, dirt.bleed, ink=ink, glow=glow, rounds=rounds, proof=Proof(p, k, dirt))
+        return IK.finish(X, p, dirt.blur, dirt.noise, dirt.bleed, dark, light, ink=ink, glow=glow, rounds=rounds, proof=Proof(p, k, dirt), over=dirt.over)
 
-    def pull(start=None, **how):
+    def pull(start=None, by=solve, **how):
         """全体を、升ごとに解く"""
         def one(at):
             t, b, l, r = at                                      # noqa: E741
-            X = solve(_piece(f, *at), dirt, start=None if start is None else _piece(start, *at, k=2), **how)
+            X = by(_piece(f, *at), dirt, start=None if start is None else _piece(start, *at, k=2), **how)
             two[2 * t:2 * b, 2 * l:2 * r] = X[2 * e:-2 * e, 2 * e:-2 * e]
         _each(one, h, w, threads)
         return ends or [float(q) for q in np.quantile(np.float32(two[::2, ::2]) @ LUMA, ENDS)]
@@ -145,6 +177,8 @@ def _paint(f, dirt, need, threads, text, told, cel=None, ends=None):
         del first
     else:
         ink, glow = pull()
+    if dirt.blur > AGAIN[0]:
+        ink, glow = pull(two.copy(), firmer)
     told["ends"] = ink, glow
     K = 2 if need <= 1.001 else 4
     plan = lettering.find(two, dirt.blur, dirt.noise) if text and dirt.blots < SPOTTED else None           # 色やざらつきで汚れた絵では、字の形を決めつけない
@@ -219,15 +253,18 @@ def is_cel(rgba) -> bool:
     return bool(flat_share(np.float32(rgb) @ LUMA) > sum(CEL) / 2)
 
 
-def decide(rgba: np.ndarray, stretched: float | None = None) -> Way:
-    """絵を読んで、描き方を決める。stretched：引き伸ばされた倍率が、もう分かっている時"""
+def decide(rgba: np.ndarray, stretched: float | None = None, wide: int | None = None) -> Way:
+    """絵を読んで、描き方を決める。stretched・wide：引き伸ばされた倍率・ひどいぼけのために縮める倍率が、もう分かっている時"""
     f = _seen(rgba)
     m = stretch_of(f) if stretched is None else stretched
-    f = _resize(f, (max(1, round(f.shape[1] / m)), max(1, round(f.shape[0] / m))), cv2.INTER_AREA) if m > 1 else f
+    f = _less(f, m)
     dirt = read(f)
     if m > 1:
         dirt.noise = min(dirt.noise, 2.)                                         # 縮めた絵の細かさを、雑音と読み違えないように
-    return Way(dirt, m)
+    n = wide_of(f, dirt)[0] if wide is None else wide
+    if n == 1:
+        return Way(dirt, m)
+    return Way(read(_less(f, n)), m * n, wide=n)
 
 
 def enlarge(rgba: np.ndarray, size: tuple[int, int], teach: np.ndarray | None = None, text: bool = True, way: Way | None = None, threads: int | None = None) -> tuple[np.ndarray, dict]:
@@ -237,12 +274,14 @@ def enlarge(rgba: np.ndarray, size: tuple[int, int], teach: np.ndarray | None = 
     clear = rgba.shape[2] == 4 and not (rgba[..., 3] == 255).all()
     m, dirt, told = way.stretched, way.dirt, {}
     small = (max(1, round(w / m)), max(1, round(h / m)))
-    if m > 1:
-        told["stretched"] = round(m, 2)
+    if m > way.wide:
+        told["stretched"] = round(m / way.wide, 2)
 
     def less(a):
         return _resize(a, small, cv2.INTER_AREA) if m > 1 else np.float32(a)
     told.update(dirt.dict())
+    if way.wide > 1:                                                             # ぼけは、もとの大きさの px で伝える
+        told.update(wide=way.wide, blur=round(dirt.blur * way.wide, 2), bleed=round(dirt.bleed * way.wide, 2))
     need = size[0] / small[0]
 
     def make(f, cel=None, ends=None):

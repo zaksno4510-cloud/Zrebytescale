@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import cv2
@@ -17,6 +18,7 @@ import numpy as np
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 
+from . import room
 from .clear import LUMA, Wave, gaps, soft
 from .inking import Flow
 
@@ -58,6 +60,12 @@ def _cells(a, h, w, how):
 
 def _mean(a, gh, gw):
     return cv2.resize(np.float32(a)[:gh * CELL, :gw * CELL], (gw, gh), interpolation=cv2.INTER_AREA)
+
+
+def _all(work, at) -> list:
+    """at のそれぞれに work を、いくつか同時に"""
+    with ThreadPoolExecutor(room.share()) as ex:
+        return list(ex.map(work, at))
 
 
 def _pair(q, fl, noise):
@@ -119,11 +127,13 @@ def _windows(two, noise):
     view = np.lib.stride_tricks.sliding_window_view
     P, Q = view(C, (n, n), (0, 1)), view(F, (n, n), (0, 1))
     out = [np.zeros((gh, gw, 3), np.float32), np.zeros((gh, gw, 3), np.float32), np.zeros((gh, gw), bool), np.zeros((gh, gw), bool), np.zeros((gh, gw), np.float32)]
-    for s in range(0, len(r), 1500):
+
+    def look(s):
         a, b = r[s:s + 1500], c[s:s + 1500]
         got = _pair(P[a, b].transpose(0, 1, 3, 4, 2).reshape(len(a), -1, 3), Q[a, b].reshape(len(a), -1) > 0, noise)
         for X, v in zip(out, got):
             X[a + o, b + o] = v
+    _all(look, range(0, len(r), 1500))
     score = out[4]
     best, at = np.zeros((gh, gw), np.float32), np.zeros((gh, gw), np.int64)
     here = np.arange(gh * gw).reshape(gh, gw)
@@ -169,16 +179,15 @@ def _strong(m, col, c):
 
 def _darkest(X, r):
     """X（絵の一部）の、升（8・24・96 px）ごとの、差のいちばん強い色：(暗い側, 明るい側)。それぞれ {升: _strong の答え}"""
-    e, rows = int(r) + 1, {}
-    for s in range(0, len(X), 4 * NEARBY[-1][0]):                        # 帯は、どの升でも割り切れる高さ
+    e = int(r) + 1
+
+    def band(s):
         lo, n = max(s - e, 0), min(4 * NEARBY[-1][0], len(X) - s)
         hi_, lo_ = (v[s - lo:s - lo + n] for v in _plates(np.float32(X[lo:s + n + e]), r))
         con = np.linalg.norm(hi_ - lo_, axis=2)
-        for c, _ in NEARBY:
-            if min(X.shape[:2]) >= c:
-                for side, col in ((0, lo_), (1, hi_)):
-                    rows.setdefault((side, c), []).append(_strong(con, col, c))
-    return [{c: tuple(np.concatenate(v) for v in zip(*rows[side, c])) for c, _ in NEARBY if (side, c) in rows} for side in (0, 1)]
+        return {(side, c): _strong(con, col, c) for c, _ in NEARBY if min(X.shape[:2]) >= c for side, col in ((0, lo_), (1, hi_))}
+    rows = _all(band, range(0, len(X), 4 * NEARBY[-1][0]))               # 帯は、どの升でも割り切れる高さ
+    return [{c: tuple(np.concatenate(v) for v in zip(*(q[side, c] for q in rows))) for c, _ in NEARBY if (side, c) in rows[0]} for side in (0, 1)]
 
 
 def _ink(paper, D, at, strong, blur):
@@ -343,7 +352,7 @@ def write(X: np.ndarray, two: np.ndarray, pic: np.ndarray, plan: Plan, at: tuple
     k, size = 4, (pic.shape[1] * 4, pic.shape[0] * 4)
     T = cv2.resize(np.float32(np.clip(((two - B) * d2).sum(2) / ((d2 * d2).sum(2) + 1), -.3, 1.3)), size, interpolation=cv2.INTER_CUBIC)[..., None]
     m4 = cv2.resize(mask, size, interpolation=cv2.INTER_LINEAR)[..., None]
-    S = Wave(g[..., None], k, (dirt.blur,), (max(dirt.noise / ref, .006),))
+    S = Wave(g[..., None], k, (dirt.blur,), (max(dirt.noise / ref, .006),), over=dirt.over)
     for be, push in zip(STEPS, PUSH):
         for _ in range(TURNS):
             p, q = gaps(T)
