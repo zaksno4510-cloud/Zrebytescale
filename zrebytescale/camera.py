@@ -25,6 +25,8 @@ EASE = .25                 # 暗い所ほど、同じ光の差が目には大き
 TONE = 2.2                 # 画面の明るさ → 光の強さ。ぼけは、光の強さの上で起きる
 BEND = .97                 # 曲がった動きは、見せていないコマの外れがこの割合より小さくなる時だけ使う
 HALF = .7                  # 一致がこれより低い細かさは、「ある」と言わない
+CALM = .3                  # 食い違いの小さい方から、この割合の所を、雑音だけの所とみなす
+GENTLE = .03               # 止まった物では、なめらかさの重みをこれより小さくしない（同じ誤りが何コマにも出て、当てになる物に見える）
 STILL = 4                  # 物が写った場所がこれより少なければ、止まっているとみなす（細かさは増えない）
 APART = .5                 # px：物がこれだけ動くと、圧縮や画素の誤りが、別の出方になるとみなす
 TURNS = 12                 # 1 回の解き直しで、くり返す回数（設定を決める時と、仕上げで、同じにする）
@@ -341,6 +343,14 @@ def alike(a: np.ndarray, b: np.ndarray, k: int, sure: np.ndarray, both: bool) ->
     return 2 * float((bad[0] + .5) * step if len(bad) else .5 * k)
 
 
+def _flat(spots: np.ndarray, v: np.ndarray) -> np.ndarray:
+    """見本のコマの画素ごとの値を、四角い絵に並べる（spots：横・縦）"""
+    x, y = spots.T
+    out = np.zeros((y.max() - y.min() + 1, x.max() - x.min() + 1), np.float32)
+    out[y - y.min(), x - x.min()] = v
+    return out
+
+
 def _places(ways, box) -> int:
     """物のまん中が写った画素の場所が、何か所に散らばっているか（止まった物は 1）"""
     x, y, w, h = box
@@ -385,8 +395,8 @@ def enlarge(frames, at: int, box, scale: int = 4, reach: int = 30, say=None) -> 
         L, seen = J.lens(J.every, blur)
         X = solve(L, seen[:, :1], hold * len(ids), start[..., :1], start[..., 0])
         r = shown(L.go(X)[:, 0]) - shown(seen[:, 0])
-        noise = 1.4826 * float(np.median(np.abs(r))) + .3
         wrong = np.sqrt(np.maximum(cv2.GaussianBlur(onto(L, r ** 2), (0, 0), k), 0))
+        noise = float(np.quantile(wrong[inside > 0], CALM)) + .3         # 形が変わった所の食い違いを、雑音と間違えない
         sure = np.float32(1 / (1 + (wrong / (3 * noise)) ** 4)) * inside                        # 背景のように、別の動きをする所は小さい
         model = np.float32(FT.irfft2(FT.rfft2(X[..., 0]) * np.sinc(fy) * np.sinc(fx) * np.exp(-2 * (np.pi * blur) ** 2 * (fy ** 2 + fx ** 2)), size))
         new = [fit(model, k, corner, sure, grey(light(frames(i))), v, 8, False, bend) for i, v in zip(ids, ways)]
@@ -404,7 +414,8 @@ def enlarge(frames, at: int, box, scale: int = 4, reach: int = 30, say=None) -> 
     tables = [q[4].predict(sure, straight[3], start, BLURS, HOLDS) for q in (straight, curved)]
     curve = min(tables[1].values()) < BEND * min(tables[0].values())
     ids, ways, sure, noise, J = curved if curve else straight
-    table = tables[int(curve)]
+    spread = min(_places(ways, box), len(ids))
+    table = {q: v for q, v in tables[int(curve)].items() if spread >= STILL or q[1] >= GENTLE}
     blur, hold = min(table, key=table.get)
     say(f"ぼけ {blur} px・重み {hold:g} に決めました。仕上げています")
     # 意味のある倍率 1：半分ずつ別々に作った 2 枚の一致
@@ -415,7 +426,6 @@ def enlarge(frames, at: int, box, scale: int = 4, reach: int = 30, say=None) -> 
     L, seen = J.lens(J.every, blur)
     X = J.colour(L, seen, hold, start)
     off = float(1.4826 * np.median(np.abs(L.go(X[..., :1])[:, 0] - seen[:, 0]))) + .3
-    spread = min(_places(ways, box), len(ids))
     test = cv2.GaussianBlur(np.float32(rng.normal(0, 1, size)), (0, 0), .5)
     solid = sure > .5
     test = test / test.std() * max(float(X[..., 0][solid].std()) if solid.any() else 20., 5.)
@@ -425,6 +435,13 @@ def enlarge(frames, at: int, box, scale: int = 4, reach: int = 30, say=None) -> 
     # 検査：直した絵をもう一度ぼかして、元のコマと比べる
     said, got = (onto(L, shown(v)) for v in (L.go(X[..., :1])[:, 0], seen[:, 0]))
     off_map = proof.misfit(said, got, noise / np.sqrt(spread), k) * (sure > .5)
+    # 見本のコマそのものとも比べる：動いて形が変わった物は、平均とは合っても、見本とは合わない
+    me = J.ids.index(at)
+    one, seen = J.lens([me], blur)
+    grid = [np.float32(v) for v in np.meshgrid(*((np.arange(n) + .5) / k - .5 + c - lo for n, c, lo in zip(size[::-1], corner, J.spans[me].min(0))))]
+    said, got = (cv2.remap(np.float32(v), *grid, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) for v in (_flat(J.spans[me], shown(one.go(X[..., :1])[:, 0])), _flat(J.spans[me], shown(seen[:, 0]))))
+    same = proof.misfit(said, got, noise, 1.2 * k)
+    sure = sure * np.float32(np.clip(3 - 2 * cv2.dilate(same, np.ones((2 * k + 1, 2 * k + 1), np.uint8)), 0, 1))
     if scale != k:
         J = Job(frames, ids, ways, box, scale)
         start = light(plain(scale)) @ YUV.T
@@ -435,7 +452,7 @@ def enlarge(frames, at: int, box, scale: int = 4, reach: int = 30, say=None) -> 
     s = cv2.GaussianBlur(np.clip(sure * 1.6 - .3, 0, 1), (0, 0), .5 * k)[..., None]                 # 別の動きをする背景は、見本のコマのまま
     out = shown(X @ RGB.T) * s + single * (1 - s)
     cut = np.s_[ROOM * k:-ROOM * k, ROOM * k:-ROOM * k]
-    return Shot(out[cut], single[cut], off_map[cut], s[cut][..., 0], k, box, ids, blur, hold, noise, worth, {"halves": fine, "ruler": ruler, "places": spread, "curved": curve, "miss": min(table.values()), "bend": min(tables[1].values()) / min(tables[0].values())}, ways)
+    return Shot(out[cut], single[cut], off_map[cut], s[cut][..., 0], k, box, ids, blur, hold, noise, worth, {"halves": fine, "ruler": ruler, "places": spread, "still": spread < STILL, "curved": curve, "miss": min(table.values()), "bend": min(tables[1].values()) / min(tables[0].values())}, ways)
 
 
 def movers(frames, many: int, at: int, least: int = 12) -> list:
@@ -451,6 +468,9 @@ def movers(frames, many: int, at: int, least: int = 12) -> list:
     out = []
     for x, y, w, h, area in sorted(stat[1:n].tolist(), key=lambda q: -q[4]):
         x0, y0, x1, y1 = max(x - 2, 0), max(y - 2, 0), min(x + w + 2, W), min(y + h + 2, H)
+        mid = x + w / 2, y + h / 2
+        if any(a <= mid[0] <= a + c and b <= mid[1] <= b + d for a, b, c, d in out):              # 大きい物の一部
+            continue
         if x1 - x0 >= least and y1 - y0 >= least:
             out.append((x0, y0, x1 - x0, y1 - y0))
     return out

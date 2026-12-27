@@ -1,0 +1,143 @@
+"""python -m zrebytescale camera <動画 か 連番のフォルダ> --at 秒 -o <出力.png> [--box 左,上,幅,高さ]"""
+from __future__ import annotations
+
+import sys
+import time
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from . import proof
+from . import skyfile as F
+from .camera import CameraError, enlarge, movers
+from .moonrun import MoonError, gather
+
+OUT = ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"
+MOST = 5                   # 枠を教わらない時に、何個まで直すか
+
+
+def _write(path: Path, a: np.ndarray) -> None:
+    a = np.uint8(np.clip(np.rint(a), 0, 255))
+    done, data = cv2.imencode(path.suffix.lower(), a[..., ::-1] if a.ndim == 3 else a)
+    if not done:
+        raise CameraError(f"{path}：書けません")
+    path.write_bytes(data.tobytes())
+
+
+def _source(items):
+    films = [F.opened(p, True) for p in gather(items)]
+    if any(p.size != films[0].size for p in films):
+        raise CameraError("絵の大きさが揃っていません")
+    all_ = [(p, i) for p in films for i in range(p.many)]
+    top = 1.
+    if films[0].path.suffix.lower() not in F.FILM:                       # 16 ビットの絵も、0〜255 にそろえる
+        top = 255 / 65535 if float(np.max(all_[0][0].at(0))) > 255 else 1.
+    kept = {}
+
+    def frame(i: int):
+        if not 0 <= i < len(all_):
+            return None
+        if i not in kept:
+            if len(kept) > 400:
+                kept.clear()
+            a = np.float32(all_[i][0].at(all_[i][1])) * top
+            kept[i] = np.uint8(np.clip(np.rint(np.repeat(a, 3, 2) if a.shape[2] == 1 else a[..., :3]), 0, 255))
+        return kept[i]
+    rate = 0.
+    if len(films) == 1 and films[0].path.suffix.lower() in F.FILM:
+        v = cv2.VideoCapture(str(films[0].path))
+        rate = float(v.get(cv2.CAP_PROP_FPS)) or 0.
+        v.release()
+    return frame, len(all_), rate
+
+
+def run(items, out, at: str | None = None, box=None, scale: int = 4, reach: int = 30, say=print) -> dict:
+    began, out = time.monotonic(), Path(out)
+    if out.suffix.lower() not in OUT:
+        raise CameraError(f"-o は、{'・'.join(s[1:] for s in OUT)} のどれかの名前にしてください")
+    if not 2 <= reach <= 300:
+        raise CameraError("--reach は 2〜300 です")
+    frame, many, rate = _source(items)
+    if many < 4:
+        raise CameraError("4 コマ以上いります")
+    try:
+        n = many // 2 if at is None else int(round(float(at[:-1]) * rate)) if at.endswith("s") else int(at)
+    except ValueError:
+        raise CameraError("--at は、コマの番号（120）か秒（4.5s）です") from None
+    if at and at.endswith("s") and not rate:
+        raise CameraError("連番の絵に秒はありません。--at にコマの番号を書いてください")
+    if not 0 <= n < many:
+        raise CameraError(f"--at のコマがありません（0〜{many - 1}）")
+    boxes = [box] if box else movers(frame, many, n)[:MOST]
+    if not boxes:
+        raise CameraError("動く物が見つかりません。--box 左,上,幅,高さ で、物の場所を教えてください")
+    done, failed = [], []
+    out.parent.mkdir(parents=True, exist_ok=True)
+    for j, b in enumerate(boxes):
+        name = out if len(boxes) == 1 else out.with_name(f"{out.stem}_{j + 1}{out.suffix}")
+        try:
+            m = enlarge(frame, n, b, scale, reach, say)
+        except CameraError as error:
+            if box:
+                raise
+            failed.append((b, str(error)))
+            continue
+        beside = name.with_name(f"{name.stem}_1コマ{name.suffix}")
+        _write(name, m.picture)
+        _write(beside, m.single)
+        solid = m.sure > .5
+        fits = proof.share(m.off_map[solid][None]) if solid.any() else 0.
+        off = None
+        if fits < .99:                                                   # 黒：合った所　白：雑音では説明できない食い違い
+            off = name.with_name(f"{name.stem}_合わない所.png")
+            _write(off, np.clip(m.off_map / 2, 0, 1) * 255)
+        done.append({"out": str(name), "beside": str(beside), "off": str(off) if off else None, "box": list(m.box), "used": len(m.used), "blur": m.blur, "noise": round(m.noise, 1),
+                     "worth": round(m.worth, 2), "still": m.told["still"], "curved": m.told["curved"], "solid": round(float(solid.mean()), 2), "fits": round(fits, 3)})
+    if not done:
+        raise CameraError("動く物は見つかりましたが、どれも追えませんでした：" + failed[0][1])
+    return {"at": n, "many": many, "scale": scale, "things": done, "failed": failed, "seconds": round(time.monotonic() - began, 1)}
+
+
+def tell(q: dict, scale: int) -> list[str]:
+    """人に見せる言葉"""
+    x, y, w, h = q["box"]
+    out = [f"{q['out']}　枠 {x},{y},{w},{h}　{q['used']} コマから　レンズのぼけ {q['blur']} px　雑音 {q['noise']}"]
+    if q["still"]:
+        out.append("  この物はほとんど動いていないので、画素より細かい所は増えません（雑音とぼけだけ直しました）")
+    else:
+        out.append(f"  写っている細かさは、コマの画素のおよそ {q['worth']:.1f} 倍まで。{scale} 倍に広げても、それより細かい物は見えません")
+    if q["solid"] < .97:
+        out.append(f"  直したのは枠の {q['solid'] * 100:.0f} %。残りは、別の動きをしたか、形が変わったので、1 コマのままにしました")
+    out.append(f"  もう一度ぼかして、元のコマと合った所：{q['fits'] * 100:.1f} %" + (f"　合わない所の地図 → {q['off']}" if q["off"] else ""))
+    return out
+
+
+def run_cli(a) -> int:
+    try:
+        got = run(a.items, a.out, a.at, a.box, a.scale, a.reach, say=lambda t: print(t, file=sys.stderr, flush=True))
+    except (CameraError, MoonError, F.SkyFileError) as error:
+        print(f"camera: {error}")
+        return 2
+    print(f"{got['at']} コマ目（全 {got['many']} コマ）の物を {len(got['things'])} 個、{got['scale']} 倍にしました　{got['seconds']} 秒")
+    for q in got["things"]:
+        print("\n".join(tell(q, got["scale"])))
+    for b, why in got["failed"]:
+        print(f"  直せなかった物　枠 {','.join(map(str, b))}：{why}")
+    return 0
+
+
+def _box(text: str) -> tuple:
+    q = tuple(int(v) for v in text.split(","))
+    if len(q) != 4:
+        raise ValueError
+    return q
+
+
+def arguments(p) -> None:
+    p.add_argument("items", type=Path, nargs="+", help="動画（mp4・avi・mov・mkv）か、連番のフォルダ")
+    p.add_argument("-o", "--out", type=Path, required=True, help="書く名前（png など）。そのまま広げた 1 コマも、となりに書く")
+    p.add_argument("--at", help="どのコマを直すか。コマの番号（120）か秒（4.5s）。省くと、まん中")
+    p.add_argument("--box", type=_box, help="直す物の枠：左,上,幅,高さ（画素）。省くと、動く物を自分で探す")
+    p.add_argument("--scale", type=int, default=4, help="何倍に広げるか（2〜8、既定 4）")
+    p.add_argument("--reach", type=int, default=30, help="前と後ろへ、何コマまで使うか（既定 30）")
