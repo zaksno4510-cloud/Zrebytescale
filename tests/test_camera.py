@@ -104,6 +104,34 @@ def test_a_red_car_as_bright_as_the_road_does_not_turn_into_road():
     assert len(m.used) >= 15 and abs(x - 60) < .3 and abs(y - 36) < .3    # 道ではなく、車を追っている
 
 
+def passing(n=41, at=12):
+    """模様のはっきりした道を、1 コマに 8 px ずつ進んで、途中で画面から出て行く車"""
+    rng, out = np.random.default_rng(1), []
+    road = np.float32(np.kron(rng.integers(20, 240, (20, 32)), np.ones((20, 20))))
+    for i in range(n):
+        a = np.dstack([road] * 3)
+        x, y = 200 + (i - at) * 32, 120 + (i - at) * 8
+        for v, (l, t, w, h) in ((150, (0, 0, 144, 100)), (110, (30, 20, 60, 60)), (165, (100, 30, 30, 40))):
+            a[max(y + t, 0):max(y + t + h, 0), max(x + l, 0):max(x + l + w, 0)] = v
+        a = cv2.resize(cv2.GaussianBlur(a, (0, 0), 2.4), (160, 100), interpolation=cv2.INTER_AREA)
+        out.append(np.uint8(np.clip(np.rint(a + rng.normal(0, 2, a.shape)), 0, 255)))
+    return np.stack(out), at, (46, 26, 44, 33)
+
+
+def test_the_road_is_not_mistaken_for_the_car_after_it_has_gone():
+    f, at, box = passing()
+    got = C.follow(getter(f), at, box, 30)
+    x, y, w, h = box
+    mid = np.float64([x + w / 2, y + h / 2])
+    assert {at - 6, at - 3, at + 5, at + 9} <= set(got)                 # 車が写っているコマは、使う
+    for i, (way, *_) in got.items():
+        true = mid + np.float64([8, 2]) * (i - at)
+        if 5 < true[0] < 155:
+            assert np.hypot(*(np.linalg.solve(way.N[:, :2], mid - way.N[:, 2]) - true)) < 1.
+        else:
+            assert abs(true[0] - 80) < 80 + w / 2                       # まるごと出て行ったあとのコマは、使わない
+
+
 def test_a_car_going_into_the_shade_keeps_the_brightness_of_the_chosen_frame():
     f, box, red = plain_car(lambda i: 1.12 - .015 * i)
     m = C.enlarge(getter(f), 8, box, K)

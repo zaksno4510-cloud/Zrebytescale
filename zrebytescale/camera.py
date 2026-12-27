@@ -27,6 +27,7 @@ BEND = .97                 # 曲がった動きは、見せていないコマの
 HALF = .7                  # 一致がこれより低い細かさは、「ある」と言わない
 CALM = .3                  # 食い違いの小さい方から、この割合の所を、雑音だけの所とみなす
 GENTLE = .03               # ほとんど動かない物では、なめらかさの重みをこれより小さくしない（同じ誤りが何コマにも出て、当てになる物に見える）
+THIN = .25                 # 支えるコマが少ない時の、なめらかさの重みの下限（これ ÷ コマ数）。少ないコマで弱くならすと、面がでこぼこになる
 STILL = 8                  # 物が写った場所がこれより少なければ、止まっているとみなす（細かさは増えない）
 APART = .5                 # px：物がこれだけ動くと、圧縮や画素の誤りが、別の出方になるとみなす
 TURNS = 12                 # 1 回の解き直しで、くり返す回数（設定を決める時と、仕上げで、同じにする）
@@ -548,7 +549,8 @@ def enlarge(frames, at: int, box, scale: int = 4, reach: int = 30, say=None) -> 
     curve = min(tables[1].values()) < BEND * min(tables[0].values())
     ids, ways, weigh, low, sure, noise, J = curved if curve else straight
     spread = _places(ways, box, [float(v.mean()) if len(v) else 0. for v in weigh])
-    table = {q: v for q, v in tables[int(curve)].items() if spread >= STILL or q[1] >= GENTLE}
+    least = GENTLE if spread < STILL else min(GENTLE, THIN / J.heavy(J.every))
+    table = {q: v for q, v in tables[int(curve)].items() if q[1] >= least}
     blur, hold = min(table, key=table.get)
     say(f"ぼけ {blur} px・重み {hold:g} に決めました。仕上げています")
     # 意味のある倍率 1：半分ずつ別々に作った 2 枚の一致
