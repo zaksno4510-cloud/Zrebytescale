@@ -444,6 +444,29 @@ def level(seen: list[Seen], at: int, size: tuple) -> None:
         s.tilt = tuple(float(v) for v in c)
 
 
+def _hot(load, seen: list[Seen], use: list, guess: np.ndarray, common: float, size: tuple, full) -> np.ndarray | None:
+    """空は動いても、いつも同じ画素だけが、空の見当（何枚もの真ん中の値）より光っている・暗いなら、カメラの傷"""
+    c = np.float64([(size[1] - 1) / 2, (size[0] - 1) / 2, 1])
+    if len(use) < 4 or np.ptp([seen[i].move @ c for i in use], axis=0).max() < 2 * max(1., common):
+        return None
+    count, seen_ = np.zeros(size, np.float32), np.zeros(size, np.float32)
+    some = [use[int(q)] for q in np.unique(np.rint(np.linspace(0, len(use) - 1, min(len(use), 24))))]
+    for i in some:
+        s = seen[i]
+        a = np.float32(load(i))
+        a = np.where(a >= full, np.nan, a) if full is not None else a
+        M = s.move
+        g = cv2.warpAffine(guess, M, size[::-1], flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_CONSTANT, borderValue=np.nan) * s.clear + _plane(s, *size, size, M)
+        off = a - g
+        ok = np.isfinite(off)
+        odd = (common / max(s.shape[0], 1.)) ** 2
+        g = np.nan_to_num(g)
+        count += ok & (np.abs(np.nan_to_num(off)) > 5 * s.noise + (.3 + .5 * max(odd, 1.)) * _span(g) + abs(odd - 1) * np.maximum(g - np.median(g), 0))
+        seen_ += ok
+    hot = (count >= 3) & (count >= .6 * seen_)
+    return hot if hot.any() and hot.mean() < .05 else None
+
+
 # ---- 解く
 
 class _Waves:
@@ -667,6 +690,9 @@ def combine(load, seen: list[Seen], at: int, size: tuple, k: int = 2, fwhm: floa
     del pile, swing
     guess = np.float32(np.where(np.isfinite(guess), guess, float(np.nanmedian(guess))))
 
+    found = _hot(load, seen, use, guess, common, size, full)
+    hot = found if hot is None else hot if found is None else hot | found
+
     big = np.float32
     pic, err = np.zeros((H * k, W * k), big), np.zeros((H * k, W * k), big)
     used, score, faint = np.zeros((H * k, W * k), big), np.zeros((H * k, W * k), big), np.zeros((H * k, W * k), big)
@@ -710,21 +736,25 @@ def combine(load, seen: list[Seen], at: int, size: tuple, k: int = 2, fwhm: floa
                         if inner.mean() < .3 and len(use) > 1:
                             return
                         V = w.road(P, d - o, s.clear)                    # noqa: B023
+                        def odd_ones(g, slack, rate):
+                            up = np.maximum(g - np.median(g), 0)
+                            room_ = 5 * np.sqrt(s.noise ** 2 + up * grain[i]) + slack * _span(g) + rate * up       # noqa: B023
+                            off = np.abs(np.nan_to_num(y - g))
+                            return off > room_, off > .5 * room_
+
+                        def first_look():
+                            """はじめの見当と、大きく食い違う画素"""
+                            v = cv2.warpAffine(guess, np.float64([[1, 0, cx - (d - o)[0]], [0, 1, cy - (d - o)[1]]]), (m, n), flags=cv2.INTER_CUBIC | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REPLICATE) * s.clear      # noqa: B023
+                            odd = (common / max(s.shape[0], 1.)) ** 2    # 見当の絵より細い写真では、星の真ん中が、この倍だけ明るい   # noqa: B023
+                            return v, odd_ones(v, .5 * max(odd, 1.), .3 + abs(odd - 1))[0]
                         if turn == 0:                                    # noqa: B023
-                            g = cv2.warpAffine(guess, np.float64([[1, 0, cx - (d - o)[0]], [0, 1, cy - (d - o)[1]]]), (m, n), flags=cv2.INTER_CUBIC | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REPLICATE) * s.clear      # noqa: B023
-                            odd = (common / max(s.shape[0], 1.)) ** 2                          # 見当の絵より細い写真では、星の真ん中が、この倍だけ明るい
-                            slack, rate = .5 * max(odd, 1.), .3 + abs(odd - 1)
+                            g, bad = first_look()
                         else:
                             g = np.float32(FT.ifft2((V * sky[t]).sum(0)).real)
-                            slack, rate = .1, .1
-                            if turn == 2:                 # noqa: B023
-                                slack, rate = slack + .5 * doubt[t], rate + .8 * doubt[t]
-                        up = np.maximum(g - np.median(g), 0)
-                        room_ = 5 * np.sqrt(s.noise ** 2 + up * grain[i]) + slack * _span(g) + rate * up
-                        off = np.nan_to_num(y - g)
-                        bad = np.abs(off) > room_
-                        if turn:                                         # 筋の裾：まわりが外れていれば、弱い食い違いも除く   # noqa: B023
-                            bad |= (cv2.dilate(np.uint8(bad), np.ones((3, 3), np.uint8)) > 0) & (np.abs(off) > .5 * room_)
+                            bad, weak = odd_ones(g, .1, .1)
+                            bad |= (cv2.dilate(np.uint8(bad), np.ones((3, 3), np.uint8)) > 0) & weak          # 筋の裾：まわりが外れていれば、弱い食い違いも除く
+                            if turn >= 2:                                # 解いた空が疑わしい所では、はじめの見当とも食い違う画素だけを除く   # noqa: B023
+                                bad &= first_look()[1] | (doubt[t] == 0)
                         fine = got & ~bad
                         q = sums[t]                                      # noqa: B023
                         q.add(V, np.where(fine, y, g), 1 / s.noise ** 2)           # noqa: B023
@@ -930,8 +960,6 @@ def stack(load, many: int, k: int = 2, at: int | None = None, fwhm: float | None
     if len(good) < .5 * many:
         raise SkyError(f"{many} 枚のうち {many - len(good)} 枚で、星の並びが基準の写真（{at + 1} 枚目）と合いません。はっきり写った星が少なすぎるか、違う空の写真が混じっています")
     level(seen, at, size)
-    hot = _hot(grey, [seen[i] for i in good], good, size) if len(good) >= 4 else None
-    hot = scar if hot is None else hot if scar is None else hot | scar
     out = []
     for c in range(colours):
         if colours == 1:
@@ -941,7 +969,7 @@ def stack(load, many: int, k: int = 2, at: int | None = None, fwhm: float | None
                 mine = list(pool.map(lambda i: _again(np.float32(load(i))[..., c], seen[i], full), range(many)))            # noqa: B023
             _lights(mine, at)
             level(mine, at, size)
-        out.append(combine(lambda i: load(i)[..., c], mine, at, size, k, fwhm if fwhm or not out else out[0][4], full, hot, gain, threads,            # noqa: B023
+        out.append(combine(lambda i: load(i)[..., c], mine, at, size, k, fwhm if fwhm or not out else out[0][4], full, scar, gain, threads,            # noqa: B023
                            lambda b, tiles, turn, n, all_: say("重ねる", (c * tiles + b) * 2 * all_ + min(turn * all_ + n + 1, 2 * all_), colours * tiles * 2 * all_)))           # noqa: B023
     pic, err = np.dstack([o[0] for o in out]), np.dstack([o[1] for o in out])
     used, score = np.minimum.reduce([o[2] for o in out]), np.float32(sum(o[3] for o in out) / np.sqrt(len(out)))
@@ -967,18 +995,3 @@ def _lights(seen: list[Seen], at: int) -> None:
         i, j = _pairs(base[:, :2], s.stars[:, :2], s.move, 1.)
         if len(i):
             s.clear = float(np.median((s.stars[j, 2] / base[i, 2])[np.argsort(s.stars[j, 3] / s.stars[j, 2])[:40]]))
-
-
-def _hot(grey, seen, which, size) -> np.ndarray | None:
-    """空は動いても、いつも同じ画素が飛び出していれば、カメラの傷（熱い画素）"""
-    c = np.float64([(size[1] - 1) / 2, (size[0] - 1) / 2, 1])
-    at = np.array([s.move @ c for s in seen])
-    if np.ptp(at, axis=0).max() < 2 * max(1., np.median([s.shape[0] for s in seen])):
-        return None
-    count, some = np.zeros(size, np.float32), np.unique(np.rint(np.linspace(0, len(which) - 1, min(len(which), 24))).astype(int))
-    for n in some:
-        a = np.nan_to_num(np.float32(grey(which[n])))
-        d = np.abs(a - cv2.medianBlur(np.float32(a), 5))
-        count += d > 5 * seen[n].noise + .1 * _span(cv2.medianBlur(np.float32(a), 3))
-    hot = count >= max(3, .6 * len(some))
-    return hot if hot.any() and hot.mean() < .05 else None
