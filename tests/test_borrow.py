@@ -40,6 +40,7 @@ def write(path, a):
     return path
 
 
+@pytest.mark.slow
 def test_lost_details_come_back_and_changed_parts_stay(eye):
     small, own, answer, gone, plain, big, told = eye
     assert big.shape == plain.shape and told["borrowed"] > .7
@@ -48,6 +49,7 @@ def test_lost_details_come_back_and_changed_parts_stay(eye):
     assert near(big[..., :3], answer, gone) > near(plain[..., :3], answer, gone) - .3                # 閉じた目に、開いた目を貼らない
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("name, more, share", [("夕方の光", 8, .8), ("ひどいぼけ", 7, .9), ("人物が動いた", 1.5, .5)])
 def test_other_light_heavy_blur_and_a_figure_that_moves(name, more, share):
     small, own, answer, _, k = bench.pair(name, side=200)
@@ -60,6 +62,7 @@ def test_other_light_heavy_blur_and_a_figure_that_moves(name, more, share):
     assert len({s.own.name for s in found.sheets}) == 1 and len(found.sheets) >= 1
 
 
+@pytest.mark.slow
 def test_another_picture_is_refused():
     small, own, _, _, k = bench.pair("別の絵", side=SIDE)
     big, told = one(rgba(small), 2, "auto", clear=[own])
@@ -69,6 +72,7 @@ def test_another_picture_is_refused():
     assert near(big, answer) > near(plain, answer) - .1
 
 
+@pytest.mark.slow
 def test_every_method_borrows_and_a_coarse_picture_is_made_finer_first():
     small, own, answer, _, k = bench.pair("回して寄せた", side=SIDE)
     size, truth = (2 * SIDE, 2 * SIDE), cv2.resize(answer, (2 * SIDE, 2 * SIDE), interpolation=cv2.INTER_AREA)
@@ -89,6 +93,7 @@ def test_every_method_borrows_and_a_coarse_picture_is_made_finer_first():
     assert len(seen) == 1                                                        # 大きくした絵は、とっておく
 
 
+@pytest.mark.slow
 def test_only_a_part_of_the_picture():
     small, own, answer, _, k = bench.pair("同じ絵", side=SIDE)
     box = (40, 48, 104, 112)
@@ -105,6 +110,7 @@ def test_only_a_part_of_the_picture():
     assert big.shape == (108, 120, 4) and told["borrowed"] > .8 and near(big[..., :3], truth) > near(plain[..., :3], truth) + 4
 
 
+@pytest.mark.slow
 def test_clear_parts_of_a_cel_are_neither_lent_nor_changed():
     small, own, answer, _, k = bench.pair("同じ絵", side=SIDE)
     y, x = np.mgrid[:SIDE, :SIDE]
@@ -119,6 +125,7 @@ def test_clear_parts_of_a_cel_are_neither_lent_nor_changed():
     assert sum(s.sure for s in B.find(cel, [clear]).sheets)[cel[..., 3] < 255].max() < .1            # ふちの半透明な所は借りない（ならした、ごくわずかなすそだけ）
 
 
+@pytest.mark.slow
 def test_the_measured_blur_is_used_only_when_it_can_be_trusted():
     small, own, *_ = bench.pair("同じ絵", side=SIDE)
     found, way = B.find(small, [own]), KR.decide(rgba(small))
@@ -128,6 +135,7 @@ def test_the_measured_blur_is_used_only_when_it_can_be_trusted():
         assert B.surer(w, f) is w
 
 
+@pytest.mark.slow
 def test_the_most_alike_of_many_pictures_is_tried_first():
     small, own, *_ = bench.pair("同じ絵", side=64)
     r = np.random.default_rng(0)
@@ -137,6 +145,7 @@ def test_the_most_alike_of_many_pictures_is_tried_first():
     assert got[0].name == "これ" and len(got) == B.TRIED and B.fitting([np.float32(rgba(small))], many, 1.) == [many[5]]
 
 
+@pytest.mark.slow
 def test_a_film_borrows_without_flicker():
     """口だけが動く連番：止まっている所は 1 画素も変わらず、動いた口は、前の絵のままにならない"""
     small, own, answer, _, k = bench.pair("同じ絵", side=SIDE)
@@ -160,6 +169,7 @@ def test_a_film_borrows_without_flicker():
     assert np.array_equal(got[0][0][still], got[5][0][still])
 
 
+@pytest.mark.slow
 def test_the_folder_command_and_its_record(tmp_path, capsys):
     small, own, answer, _, k = bench.pair("同じ絵", side=96)
     write(tmp_path / "in" / "a.png", small), write(tmp_path / "in" / "b.png", bench.pair("人物が動いた", side=96)[0])

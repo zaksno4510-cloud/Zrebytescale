@@ -50,6 +50,7 @@ def far(pics, bigs):
     return float(np.mean([np.sqrt(((np.float32(p[..., :3]) - small(b, U // 2)) ** 2).mean()) for p, b in zip(pics, bigs)]))
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("name", MOVES)
 def test_a_moving_picture_keeps_the_same_drawing(name, alone):
     ways = [matrix(*MOVES[name](t)) for t in range(N)]
@@ -88,6 +89,7 @@ def walking(t, side=128):
     return a
 
 
+@pytest.mark.slow
 def test_a_person_and_the_town_behind_are_followed_apart(alone, monkeypatch):
     bigs = [walking(t) for t in range(N)]
     frames = [shot(b, seed=i) for i, b in enumerate(bigs)]
@@ -101,6 +103,7 @@ def test_a_person_and_the_town_behind_are_followed_apart(alone, monkeypatch):
     assert far(new, bigs) < 1.03 * far(old, bigs)
 
 
+@pytest.mark.slow
 def test_an_opening_mouth_is_not_taken_from_the_first_frame(alone):
     ways = [matrix(0, 1, 1.37 * t, 0) for t in range(N)]
     bigs = [moved(scene(mouth=t), M) for t, M in enumerate(ways)]
@@ -110,6 +113,7 @@ def test_an_opening_mouth_is_not_taken_from_the_first_frame(alone):
     assert mouth(new) < 1.05 * mouth(old)
 
 
+@pytest.mark.slow
 def test_lines_drawn_anew_by_hand_stay_where_they_were_drawn(alone):
     def drawn(t):                                                                # 1 コマごとに、線の位置が 1 px くらい違う
         a, r = np.full((96 * U, 96 * U, 3), (240, 225, 210), np.uint8), np.random.default_rng(t)

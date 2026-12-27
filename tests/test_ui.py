@@ -98,6 +98,7 @@ def test_names_cannot_leave_the_folder(page):
     assert code == 400 and "読み込めません" in got["error"] and len(page.desk.items) == 1
 
 
+@pytest.mark.slow
 def test_the_same_picture_as_the_command(page, tmp_path):
     a = png(drawn())
     i = page.up("finish", "絵 1.png", a)[1]["ids"][0]
@@ -135,6 +136,7 @@ def test_a_part_and_a_wrong_part(page):
     assert page.ask("/api/run", {"tab": "finish", "items": [i], "scale": "-o x"})[0] == 400
 
 
+@pytest.mark.slow
 def test_stacking_and_what_went_wrong(page, tmp_path):
     folder = tmp_path / "連番"
     folder.mkdir()
@@ -224,3 +226,31 @@ def test_names_and_words_for_work(page):
     assert (page.desk.out / "車.png").read_bytes() == b"old"
     assert ui.formal("  もう一度ぼかして、元のコマと合った所：88.3 %　合わない所の地図 → a.png") == "元データとの整合率：88.3 %"
     assert ui.formal("車.png　枠 1,2,30,40　40 コマから　レンズのぼけ 0.6 px　雑音 3.4") == "対象範囲：1,2,30,40　使用フレーム：40　推定ぼけ量：0.6 px　ノイズ量：3.4"
+
+
+def test_a_picture_enlarged_here_is_known_again(page, tmp_path):
+    i = page.up("finish", "a.png", png(drawn()))[1]["ids"][0]
+    job = page.job({"tab": "finish", "items": [i], "method": "auto", "scale": "2"})
+    j = page.up("finish", "写し.png", (page.desk.out / job["made"][0]["name"]).read_bytes())[1]["ids"][0]      # 画面へ落とすと、場所は分からない。絵の中の印で分かる
+    assert {q["id"]: q["grown"] for q in page.ask("/api/state")[1]["items"]} == {i: False, j: True}
+    twice = page.job({"tab": "finish", "items": [i, j], "method": "auto", "scale": "2"})
+    assert twice["state"] == "完了"
+    assert ui.formal("もう大きくしてある絵が 1 枚ありました。元の絵から一度に大きくする方が、きれいです").startswith("拡大済みの画像が含まれています")
+
+
+def test_no_command_words_reach_the_screen():
+    """命令の側の言い方（オプションの名前・枠・コマ・絵）を、画面に出さない"""
+    from zrebytescale import camrun
+    shown = [ui.formal(t) for t in (
+        "camera: 動く物が見つかりません。--box 左,上,幅,高さ で、物の場所を教えてください",
+        "camera: 動く物は見つかりましたが、どれも追えませんでした：同じ物を写したコマが 4 コマありません",
+        "camera: 物を追えたコマが 4 コマありません（枠を物に合わせるか、見本のコマを変えてください）",
+        "camera: 枠が画面（160×90）からはみ出ているか、小さすぎます（12 px 以上）", "camera: 4 コマ以上いります",
+        "sky: 星が 3 つ以上見つかりません（月や惑星の動画には、moon を使ってください）", "sky: 基準の写真（2 枚目）に、星が 3 つ以上見つかりません",
+        "sky: つないだ空が大きすぎて、メモリに入りません（元の画素で 9000×9000）。--scale を小さくするか、写真を減らしてください",
+        "moon: 8 コマ以上いります（何百コマもあると、よく戻ります）", "moon: 同じ物が写ったコマが、8 コマありません", "stack: 重ねるには、絵が 2 枚以上要ります（1 枚なら folder を使ってください）",
+        "渡された、はっきりした絵とは、同じ物と確かめられなかったので、何も借りていません",
+        *camrun.tell({"out": "a.png", "clear": "b.png", "off": "c.png", "box": (1, 2, 3, 4), "used": 9, "blur": .5, "noise": 2., "still": True, "worth": 1., "solid": .5, "fits": .9}, 4))]
+    for t in filter(None, shown):
+        t = t.split(": ", 1)[-1]
+        assert not any(w in t for w in ("--", "コマ", "枠", "絵", "moon", "folder")), t

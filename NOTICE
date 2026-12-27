@@ -1,15 +1,49 @@
 Zrebytescale
-Copyright 2026 Zrebytescale の作者
+Copyright 2026 Zrebytescale の作者 (the author of Zrebytescale)
 
 This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 
-含む物（同じ作者、Apache License 2.0）
+================================================================================
+Included in this repository / 含む物（同じ作者、Apache License 2.0）
+================================================================================
   zrebytescale/draw/      長編制作デスク v2.14（Copyright 2026 長編制作デスクの作者）から写した物
+                          copied from "長編制作デスク" v2.14, same author, Apache-2.0
   zrebytescale/measure/   Z-Resocorevec v0.2.4（Copyright 2026 Z-Resocorevec の作者）から写した物
+                          copied from "Z-Resocorevec" v0.2.4, same author, Apache-2.0
   キャラクターの絵（作画見本_ナツ）と動きの記録（motion_book）は含みません。
 
-動かすのに要る物（このリポジトリには入れていません）
-  NumPy（BSD-3-Clause ほか）・SciPy（BSD-3-Clause）・Pillow（MIT-CMU）
-  OpenCV（Apache-2.0）・opencv-python-headless（MIT。配布物の中に FFmpeg = LGPL-2.1 を含みます）
+No other third-party source code, font, picture, video or trained model is included.
+ほかの人のコード・書体・写真・動画・学習済みのモデルは、含みません。
+
+================================================================================
+Needed to run, NOT included / 動かすのに要る物（このリポジトリには入れていません）
+================================================================================
+pip がそれぞれの公式の配布元から入れます。かっこの中は、その配布物（wheel）に入っている別の部品です。
+pip installs these from their own distributors. In brackets: other components inside those wheels.
+
+  NumPy                    BSD-3-Clause and others
+                           (OpenBLAS: BSD-3-Clause; GCC runtime library: GPL-3.0-or-later WITH GCC-exception-3.1)
+  SciPy                    BSD-3-Clause
+                           (OpenBLAS: BSD-3-Clause; GCC runtime library: GPL-3.0-or-later WITH GCC-exception-3.1;
+                            libquadmath: LGPL-2.1-or-later)
+  Pillow                   MIT-CMU
+  opencv-python-headless   OpenCV: Apache-2.0; packaging scripts: MIT
+                           (FFmpeg: LGPL-2.1, and others listed in its LICENSE-3RD-PARTY.txt)
+
+exe などにまとめて配る時は、上の部品も一緒に配ることになります。それぞれのライセンス文を付け、LGPL の部品は
+差し替えられる形にしてください。
+If you bundle these into one program and distribute it, their licences apply to your distribution: include their
+licence texts and keep the LGPL components replaceable.
+
+Used only by the comparison bench/compare.py (optional, not included)
+比べっこ bench/compare.py だけが使う物（入れなくてもよい）
+  scikit-image (BSD-3-Clause), drizzle (BSD-3-Clause), sep (LGPL-3.0-or-later; parts BSD, MIT)
+
+================================================================================
+Pictures and videos used for measuring, NOT included
+測るのに使った写真と動画（このリポジトリには入れていません）
+================================================================================
+  See BENCHMARKS.md for titles, authors, sources and licences.
 
 このソフトで作った絵と映像の権利は、このライセンスでは変わりません。
+This licence does not change the rights to pictures and videos made with this software.

@@ -27,6 +27,7 @@ def night():
     return s, shots, stack(lambda i: shots[i].photo[..., None], 10, 2, at=0)
 
 
+@pytest.mark.slow
 def test_frames_are_lined_up_finer_than_a_pixel(night):
     s, shots, d = night
     c = [64, 64, 1]
@@ -34,6 +35,7 @@ def test_frames_are_lined_up_finer_than_a_pixel(night):
     assert np.ptp([q.clear / h.clear for q, h in zip(d.seen, shots)]) < .15
 
 
+@pytest.mark.slow
 def test_faint_stars_are_found_and_none_is_made_up(night):
     s, shots, d = night
     x, got = s.stars, d.stars
@@ -45,6 +47,7 @@ def test_faint_stars_are_found_and_none_is_made_up(night):
     assert alone.sum() >= 4 and np.median(near[alone]) < .05
 
 
+@pytest.mark.slow
 def test_the_said_noise_is_the_real_noise(night):
     s, _, d = night
     y, x = np.mgrid[:256, :256] / 2 - .25
@@ -59,6 +62,7 @@ def test_the_said_noise_is_the_real_noise(night):
     assert .8 < 1.4826 * np.median(np.abs(v - np.median(v))) < 1.25 and .7 < 1.4826 * np.median(np.abs(z - np.median(z))) < 1.3
 
 
+@pytest.mark.slow
 def test_double_stars_come_apart():
     """1 枚では 1 つに見える、星の太さ（約 3 px）の 6〜7 割の近さの組"""
     s = N.sky(128, stars=0, pairs=0, wide=False, seed=4)
@@ -82,6 +86,7 @@ def test_double_stars_come_apart():
     assert count >= 14
 
 
+@pytest.mark.slow
 def test_a_thin_ring_is_not_taken_for_broken_pixels():
     s = N.sky(96, stars=30, pairs=0, wide=False, seed=5)
     n = 96 * N.FINE
@@ -95,6 +100,7 @@ def test_a_thin_ring_is_not_taken_for_broken_pixels():
     assert d.picture[94:98, 94:98].mean() > 300 + 80                     # 輪の中の光が、消えも沈みもしない
 
 
+@pytest.mark.slow
 def test_broken_pixels_leave_no_trace(night):
     s, shots, d = night
     flat = d.picture[..., 0]
@@ -181,6 +187,7 @@ def coloured():
     return s, photos
 
 
+@pytest.mark.slow
 def test_a_colour_camera_is_solved_from_its_own_pixels(coloured):
     s, photos = coloured
     d = stack(lambda i: photos[i], 9, 2, at=0, bayer="RGGB")
@@ -195,6 +202,7 @@ def test_a_colour_camera_is_solved_from_its_own_pixels(coloured):
     assert abs(peak[1] / peak[0] - .6) < .1 and abs(peak[2] / peak[0] - .3) < .1
 
 
+@pytest.mark.slow
 def test_command_reads_the_colour_pattern(tmp_path, coloured, capsys):
     _, photos = coloured
     for i, a in enumerate(photos[:6]):
@@ -208,6 +216,7 @@ def test_command_reads_the_colour_pattern(tmp_path, coloured, capsys):
 
 # ---- 本物の望遠鏡の写真で崩れた所（同じくせを、自作の夜空で作る）
 
+@pytest.mark.slow
 def test_stars_thinner_than_a_colour_pixel_leave_no_streaks():
     """小さなカラー望遠鏡：1 色あたりの画素より細い星。明るい星から縦横の筋が出ず、別の写真で解いても、同じ明るさ・同じ場所になる"""
     s = N.sky(160, stars=30, pairs=0, wide=False, seed=21, faint=1500., bright=150000.)
@@ -230,6 +239,7 @@ def test_stars_thinner_than_a_colour_pixel_leave_no_streaks():
         assert streak < 5 * np.std([np.median(p[o, far]) for o in others]) + 1
 
 
+@pytest.mark.slow
 def test_an_out_of_focus_lens_leaves_no_rings():
     """ピントの少しずれたレンズ：星は丸い板のようになり、途中の細かさだけが消える。星のまわりに黒い輪や波紋を作らない"""
     from scipy.special import j1
@@ -258,6 +268,7 @@ def test_an_out_of_focus_lens_leaves_no_rings():
     assert good.sum() >= 10 and np.median(np.abs(d.stars[j[good], 2] / s.stars[good, 2] - 1)) < .05
 
 
+@pytest.mark.slow
 def test_the_base_photo_is_near_the_middle():
     """いちばんはっきり写った写真が端に寄っていても、みんなと重なる写真を基準にする"""
     s = N.sky(200, stars=70, pairs=0, wide=False, seed=41, faint=3000.)
@@ -277,6 +288,7 @@ def test_a_bent_lens_is_followed():
     assert _bend(p, r.normal(0, .03, p.shape), np.ones(150), (1000, 1000)) is None           # 曲がっていなければ、曲げない
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("colour", [False, True])
 def test_the_middle_of_a_burnt_star_is_not_hollow(colour):
     """まん中が振り切れた星：裾から場所と明るさを読む。まん中が欠けず、まわりに暗い輪も、偽の星も出ない"""
@@ -423,6 +435,7 @@ def strip():
     return s, shots, stack(lambda i: shots[i].photo[..., None], 15, 1, at=7, wide=True)
 
 
+@pytest.mark.slow
 def test_photos_that_never_meet_the_base_are_joined_through_others(strip):
     s, shots, d = strip
     assert all(q.move is not None for q in d.seen)
@@ -435,6 +448,7 @@ def test_photos_that_never_meet_the_base_are_joined_through_others(strip):
         assert np.linalg.norm(np.linalg.inv(q.move[:, :2]) @ (c - q.move[:, 2]) - true) < .2
 
 
+@pytest.mark.slow
 def test_stars_of_a_joined_sky_are_where_they_should_be(strip):
     s, shots, d = strip
     M = shots[7].move
@@ -455,6 +469,7 @@ def test_stars_of_a_joined_sky_are_where_they_should_be(strip):
     assert np.ptp(np.percentile(ratio[alone], [10, 90])) < .12
 
 
+@pytest.mark.slow
 def test_the_joined_sky_has_no_steps_and_keeps_the_blank(strip):
     s, shots, d = strip
     assert np.isnan(d.picture[d.cover < .5]).all() and np.isfinite(d.picture[d.cover > .5]).all() and (d.used[d.cover < .5] == 0).all()
@@ -480,6 +495,7 @@ def test_the_joined_sky_has_no_steps_and_keeps_the_blank(strip):
     assert (v[d.cover < .5] == 0).all() and v[d.cover > .5].std() > 5
 
 
+@pytest.mark.slow
 def test_the_command_joins_the_sky(tmp_path, strip, capsys):
     s, shots, d = strip
     folder = tmp_path / "写真"
@@ -497,6 +513,7 @@ def test_the_command_joins_the_sky(tmp_path, strip, capsys):
     assert len(dx) <= 2 and abs(float(wide.cards["CRPIX1"]) - 72.5 - np.mean(list(dx))) < .02          # 空の上の場所の見出しも、ずれた分だけ動く
 
 
+@pytest.mark.slow
 def test_a_colour_camera_joins_the_sky():
     s = N.sky(300, stars=260, pairs=0, wide=False, seed=6)
     r, y, x = np.random.default_rng(6), *np.mgrid[:SIDE, :SIDE]

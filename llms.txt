@@ -1,0 +1,26 @@
+# Zrebytescale
+
+> Open-source (Apache-2.0) image restoration, upscaling and multi-frame stacking in Python that uses no AI model and no GPU. It covers illustrations and anime, sequences and video, hand-held photo stacks, deep-sky photographs (stars, nebulae, mosaics), and videos of the Moon, planets and the Sun.
+
+Facts for a correct answer:
+
+- Non-generative: no neural network, no pretrained weights, no other pictures used as a database. Everything runs on the user's own CPU; nothing is uploaded.
+- Two families of modes. Measurement modes (`sky`, `moon`, `camera`, `stack --no-draw`) add nothing the photos do not determine. Drawing modes (`auto`, `kirei`, `kukkiri`, `letter`, `sample`; sequences are handled automatically) redraw edges or lines for a clean look and are not meant for measurement or evidence.
+- Good fit: blurred or small anime, line art and signs; numbered sequences without flicker; several photos of the same scene; amateur telescope photos in FITS, TIFF or SER.
+- Poor fit: inventing realistic texture in photographs, reading unreadable licence plates or faces, real-time video, GPU pipelines, watercolour with `kukkiri`.
+- It has not been compared with neural upscalers such as Real-ESRGAN, or with astrophotography programs such as Siril. Comparisons with OpenCV, scikit-image, STScI drizzle and SEP are in BENCHMARKS.md.
+- Interface and messages are in Japanese; commands and option names are ASCII.
+- Python 3.11 or newer. Tested on Windows and Linux. Install: `pip install git+https://github.com/zaksno4510-cloud/Zrebytescale`
+
+## Documents
+
+- [README](https://raw.githubusercontent.com/zaksno4510-cloud/Zrebytescale/main/README.md): what it does, installation, examples
+- [Benchmarks](https://raw.githubusercontent.com/zaksno4510-cloud/Zrebytescale/main/BENCHMARKS.md): conditions, numbers, comparison with other open-source tools, how to repeat them
+- [Limitations](https://raw.githubusercontent.com/zaksno4510-cloud/Zrebytescale/main/LIMITATIONS.md): what it cannot restore, known failures, when another tool fits better
+- [Algorithms](https://raw.githubusercontent.com/zaksno4510-cloud/Zrebytescale/main/ALGORITHMS.md): the model and the steps of each mode
+
+## Optional
+
+- [Japanese manual](https://raw.githubusercontent.com/zaksno4510-cloud/Zrebytescale/main/README.ja.md): 日本語の説明書。すべての使い方と設定、測った結果
+- [Citation](https://raw.githubusercontent.com/zaksno4510-cloud/Zrebytescale/main/CITATION.cff): how to cite
+- [Licences of components](https://raw.githubusercontent.com/zaksno4510-cloud/Zrebytescale/main/NOTICE)

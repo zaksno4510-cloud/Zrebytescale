@@ -61,6 +61,7 @@ def face():
     return big, f, KR.enlarge(rgba(f), (448, 448), way=way)[0], KK.enlarge(rgba(f), (448, 448), way=way)
 
 
+@pytest.mark.slow
 def test_a_line_becomes_even():
     """線の濃さ・太さ・位置のむらが減る。濃さと太さは「きれい」と同じくらい"""
     big = scene()
@@ -74,6 +75,7 @@ def test_a_line_becomes_even():
     assert told["strokes"] > .1
 
 
+@pytest.mark.slow
 def test_a_small_mark_does_not_vanish(face):
     big, _, _, (X, _) = face
     T = made(big, 4)
@@ -84,6 +86,7 @@ def test_a_small_mark_does_not_vanish(face):
     assert deep_of(X) > .6 * deep_of(T)
 
 
+@pytest.mark.slow
 def test_threads_do_not_change_the_picture(face):
     _, f, _, (X, _) = face
     assert np.array_equal(KK.enlarge(rgba(f), (448, 448), way=KR.decide(rgba(f)), threads=1)[0], X)
@@ -99,6 +102,7 @@ def test_no_mark_where_the_tiles_meet():
         assert np.array_equal(new, out)
 
 
+@pytest.mark.slow
 def test_strength_zero_keeps_the_lines_of_kirei(face):
     _, f, kirei, (X, _) = face
     way = KR.decide(rgba(f))
@@ -134,6 +138,7 @@ def test_blurred_background_is_found_and_the_figure_is_not(deep):
     assert hard[dark & (far > .5)].mean() > .55 > 4 * hard[:30, 150:180].mean()
 
 
+@pytest.mark.slow
 def test_clouds_are_not_carved():
     """空の雲は、もともと柔らかい。境を立てると、ろうが溶けたような形になる"""
     f, T = depth.sky(4, 160)
@@ -150,6 +155,7 @@ def test_clouds_are_not_carved():
     assert some > 1.2 * plain                                                        # 形はそのままで、縁ははっきりする
 
 
+@pytest.mark.slow
 def test_blurred_background_is_mended(deep, drawn):
     f, T, m = deep
     kirei, X, _ = drawn
@@ -158,6 +164,7 @@ def test_blurred_background_is_mended(deep, drawn):
     assert db(X, T, back) > db(cv2.resize(f, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC), T, back) + 1.5
 
 
+@pytest.mark.slow
 def test_the_figure_is_the_same_with_and_without_its_background(deep, drawn):
     _, X, kept = drawn
     body = cv2.erode(deep[2], np.ones((15, 15))) > .99
@@ -165,6 +172,7 @@ def test_the_figure_is_the_same_with_and_without_its_background(deep, drawn):
     assert d[body].mean() < .5 and np.quantile(d[body], .999) < 24
 
 
+@pytest.mark.slow
 def test_a_sharp_picture_has_no_far_place(face):
     big, *_ = face
     f = made(big, 1)                                                                 # ほおの赤みは、もともと柔らかい塗り。ぼけではない
@@ -200,6 +208,7 @@ def test_chains_of_nothing():
         assert len(at) == 0 and len(size) == 0 and joined.shape == (0, 2)
 
 
+@pytest.mark.slow
 def test_crop_draws_the_same_as_the_whole(deep):
     f = rgba(deep[0])
     whole, _ = one(f, 2, "kukkiri")
@@ -209,6 +218,7 @@ def test_crop_draws_the_same_as_the_whole(deep):
     assert d.mean() < 2 and (d >= 24).mean() < .01
 
 
+@pytest.mark.slow
 def test_options(face, tmp_path):
     _, f, _, _ = face
     with pytest.raises(FolderError, match="kukkiri"):
@@ -226,6 +236,7 @@ def test_options(face, tmp_path):
     assert main(["crop", str(tmp_path / "a.png"), "-o", str(tmp_path / "c.png"), "--box", "8,8,20,20", "--strength", "60"]) == 2
 
 
+@pytest.mark.slow
 def test_frames_keep_what_stands_still(deep):
     """連番：動いた所だけを描き直し、止まっている所は 1 画素も変わらない"""
     f = rgba(deep[0])[40:200, 30:190]

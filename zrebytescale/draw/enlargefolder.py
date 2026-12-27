@@ -309,8 +309,8 @@ def _put(src, dst, rgba, big, info) -> dict:
     if Path(src).suffix.lower() == Path(dst).suffix.lower() and big.shape == rgba.shape and np.array_equal(big, rgba):
         PF.copy(src, dst)
         return {"same_file": True}
-    PF.write(dst, big, info)
-    return {}
+    PF.write(dst, big, replace(info, grown=info.grown * big.shape[1] / rgba.shape[1]))
+    return {"again": True} if info.grown > 1 and big.shape[1] > rgba.shape[1] else {}
 
 
 def _said(rgba, big, info, dst, told: dict, t0: float) -> dict:
@@ -548,6 +548,8 @@ def run_cli(args) -> int:
         print(f"はっきりした絵から借りた絵 {len(got['rows']) - len(none)} 枚" + ("。同じ物と確かめられず、借りなかった絵：" + "、".join(none[:12]) + (f" ほか {len(none) - 12} 枚" if len(none) > 12 else "") if none else ""))
     if any(r.get("deep") for r in got["rows"]):
         print("8 bit より深い絵がありました。8 bit にして書いています")
+    if again := sum(1 for r in got["rows"] if r.get("again")):
+        print(f"もう大きくしてある絵が {again} 枚ありました。元の絵から一度に大きくする方が、きれいです")
     if got["look"]:
         print("元と比べて変わりの大きい絵（目で確かめる）：" + "、".join(f"{r['name']}（{r['db']} dB）" for r in got["look"][:12]))
     if got["failed"]:

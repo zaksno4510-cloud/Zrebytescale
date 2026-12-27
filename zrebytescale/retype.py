@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import os
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
 
@@ -544,7 +544,7 @@ def run_cli(a) -> int:
         spots = [(box_of(b, rgba.shape[1::-1]), t) for b, t in zip(a.box or [], a.text or [])]
         big, lines = redraw(rgba, spots, a.scale, a.method, a.font, {"縦": True, "横": False}.get(a.direction))
         a.out.parent.mkdir(parents=True, exist_ok=True)
-        PF.write(a.out, big, info)
+        PF.write(a.out, big, replace(info, grown=info.grown * big.shape[1] / rgba.shape[1]))
     except (RetypeError, CropError, FolderError, PF.PicFileError, OSError) as error:
         print(f"letter: {error}")
         return 2

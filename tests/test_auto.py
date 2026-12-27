@@ -31,6 +31,7 @@ def off(a, b):
     return float(np.sqrt(((np.float32(a) - np.float32(b)) ** 2).mean()))
 
 
+@pytest.mark.slow
 def test_auto_beats_both_ways_it_is_made_from():
     from zrebytescale.draw.enlarge_set import picture
     T = cel()
@@ -80,6 +81,7 @@ def test_only_a_harmed_picture_is_mended():
     assert told["unblur"] and off(got[..., :3], a) < off(soft, a) * .7
 
 
+@pytest.mark.slow
 def test_a_large_picture_drawn_in_pieces_shows_no_seams(monkeypatch):
     """大きな絵は升に分けて描き直す。分けなかった時と、継ぎ目の所でも同じ絵になる"""
     f = rgba(small(cel(560)))

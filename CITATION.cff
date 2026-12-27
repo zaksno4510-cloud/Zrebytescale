@@ -1,0 +1,27 @@
+cff-version: 1.2.0
+message: "If you use this software in your work, please cite it as below."
+title: "Zrebytescale: image restoration, upscaling and multi-frame stacking without AI models"
+type: software
+authors:
+  - name: "Zrebytescale の作者"
+    alias: "zaksno4510-cloud"
+version: 0.13.0
+date-released: "2026-12-27"
+license: Apache-2.0
+repository-code: "https://github.com/zaksno4510-cloud/Zrebytescale"
+abstract: >-
+  Zrebytescale restores and enlarges pictures by calculation only. It measures the blur, the noise and the
+  movement in the input and solves for the picture that explains it. It covers illustrations and anime,
+  sequences and video, hand-held photo stacks, deep-sky photographs, and videos of the Moon, planets and the Sun.
+  It uses no neural network, no pretrained weights and no GPU. Measurement modes draw nothing that the
+  photographs do not contain; drawing modes, which redraw lines for a clean look, are kept separate.
+keywords:
+  - image restoration
+  - super-resolution
+  - deconvolution
+  - multi-frame super-resolution
+  - image stacking
+  - astrophotography
+  - lucky imaging
+  - line art
+  - anime

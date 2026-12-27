@@ -29,6 +29,7 @@ def test_pixels_stay_inside_or_outside(cut):
     assert abs(float(big.mean()) - float(a.mean())) < .01 * float(a.mean())        # 太りも痩せもしない
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("way", ["auto", "kirei"])
 def test_steps_are_gone(cut, way):
     x, mask = cut
@@ -81,6 +82,7 @@ def test_a_picture_of_few_colours_gets_no_new_ones():
     assert far.std() < .2
 
 
+@pytest.mark.slow
 def test_crop_follows_the_same_line(cut):
     x, _ = cut
     whole, (part, _) = one(x, 4, "kirei")[0], crop(x, (20, 16, 40, 40), 4, method="kirei")

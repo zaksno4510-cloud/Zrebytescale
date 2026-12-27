@@ -67,6 +67,7 @@ def face():
     return scene()
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("method, less", (("auto", .95), ("kirei", .7)))
 def test_what_stands_still_does_not_move_at_all(face, method, less):
     frames = [shot(face, seed=i) for i in range(6)]
@@ -86,6 +87,7 @@ def talking():
     return scene(168), scene(168, mouth=1)
 
 
+@pytest.mark.slow
 def test_only_the_mouth_is_drawn_again(talking):
     frames = [shot(talking[i > 2], seed=i) for i in range(6)]
     out, told = made(frames)
@@ -98,6 +100,7 @@ def test_only_the_mouth_is_drawn_again(talking):
     assert off(out[5], alone)[change > 60].mean() < 6 and off(out[2], alone)[change > 60].mean() > 40
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("k, method", ((2, "kirei"), (1.5, "auto")))
 def test_a_part_drawn_alone_is_the_same_as_in_the_whole(talking, k, method):
     """枠の外側に付けた分のおかげで、継ぎ目も、濃さの違いも出ない"""
@@ -108,6 +111,7 @@ def test_a_part_drawn_alone_is_the_same_as_in_the_whole(talking, k, method):
     assert d.max() < 16 and (d >= 4).mean() < .001
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("method", ("auto", "kirei"))
 def test_a_slow_pan_shimmers_less(face, method):
     step = (.37, .21)
@@ -157,6 +161,7 @@ def test_two_scenes_are_two_cuts(face):
     assert (out[3] == made(frames[3:])[0][0]).all()                              # 前の場面に、引きずられない
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("method", ("auto", "kirei", "split"))
 def test_one_frame_is_the_same_as_alone(face, method):
     p = np.dstack([shot(face), np.full((96, 96), 255, np.uint8)])
@@ -242,6 +247,7 @@ def test_stopped_in_the_middle_it_puts_everything_back(face):
     assert list(F.enlarge([], 2)) == []
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("w, h, k", ((33, 41, 2), (70, 50, 1), (50, 70, 2.7), (20, 24, 3)))
 def test_any_size(face, w, h, k):
     p = cv2.resize(np.float32(face), (w + 12, h), interpolation=cv2.INTER_AREA)
@@ -268,6 +274,7 @@ class Folder:
         return np.asarray(Image.open((out or s.out) / name))
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("method", ("auto", "kirei", "kukkiri"))
 def test_an_expression_is_drawn_only_where_it_differs(method):
     """差分（口だけが違う絵）：違わない所は基準の絵と 1 画素も違わず、違う所は、まるごと描いた時と同じに見える"""
@@ -293,6 +300,7 @@ def folder(tmp_path):
     return Folder(tmp_path)
 
 
+@pytest.mark.slow
 def test_a_numbered_folder_comes_back_still(folder, face):
     """止まっているコマは、同じ絵になる。--single なら、1 枚ずつ別々（いままでどおり）"""
     frames = [shot(face, seed=i) for i in range(4)] + [shot(scene(mouth=1), seed=9)]

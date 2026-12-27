@@ -11,18 +11,16 @@ import numpy as np
 from . import proof, seeing
 from . import skyfile as F
 from .camera import CameraError, enlarge, movers
+from .draw import picfile as PF
 from .moonrun import MoonError, gather
 
 OUT = ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"
+NOTE = "何コマも重ねて計算で直した、参考の絵です。証拠や鑑定には使えません。字や顔は、直す前のコマと見比べてください"      # 絵のファイルの説明に書く
 MOST = 5                   # 枠を教わらない時に、何個まで直すか
 
 
-def _write(path: Path, a: np.ndarray) -> None:
-    a = np.uint8(np.clip(np.rint(a), 0, 255))
-    done, data = cv2.imencode(path.suffix.lower(), a[..., ::-1] if a.ndim == 3 else a)
-    if not done:
-        raise CameraError(f"{path}：書けません")
-    path.write_bytes(data.tobytes())
+def _write(path: Path, a: np.ndarray, note: str | None = None) -> None:
+    PF.write(path, np.uint8(np.clip(np.rint(a), 0, 255)), PF.Info(note=note if path.suffix.lower() in PF.NOTED else None))
 
 
 def _source(items):
@@ -85,9 +83,9 @@ def run(items, out, at: str | None = None, box=None, scale: int = 4, reach: int 
             continue
         beside = name.with_name(f"{name.stem}_1コマ{name.suffix}")
         clear = name.with_name(f"{name.stem}_見やすい版{name.suffix}")
-        _write(name, m.picture)
+        _write(name, m.picture, NOTE)
         _write(beside, m.single)
-        _write(clear, seeing.easier(m.picture, m.scale))
+        _write(clear, seeing.easier(m.picture, m.scale), NOTE)
         solid = m.sure > .5
         fits = proof.share(m.off_map[solid][None]) if solid.any() else 0.
         off = None
@@ -121,12 +119,13 @@ def tell(q: dict, scale: int) -> list[str]:
 def run_cli(a) -> int:
     try:
         got = run(a.items, a.out, a.at, a.box, a.scale, a.reach, say=lambda t: print(t, file=sys.stderr, flush=True))
-    except (CameraError, MoonError, F.SkyFileError) as error:
+    except (CameraError, MoonError, F.SkyFileError, PF.PicFileError) as error:
         print(f"camera: {error}")
         return 2
     print(f"{got['at']} コマ目（全 {got['many']} コマ）の物を {len(got['things'])} 個、{got['scale']} 倍にしました　{got['seconds']} 秒")
     for q in got["things"]:
         print("\n".join(tell(q, got["scale"])))
+    print("参考の絵です。証拠や鑑定には使えません。字や顔は、直す前のコマと見比べてください")
     for b, why in got["failed"]:
         print(f"  直せなかった物　枠 {','.join(map(str, b))}：{why}")
     return 0

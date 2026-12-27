@@ -12,7 +12,7 @@ from pathlib import Path
 import zrebytescale
 from zrebytescale.draw.enlargefolder import VERSION
 
-KNOWN = (11, "92796b1c3373bc8e")
+KNOWN = (11, "de34f4c104edd52a")
 OTHERS = {"__init__.py", "__main__.py", "camera.py", "camrun.py", "cli.py", "crop.py", "moon.py", "moonrun.py", "proof.py", "retype.py", "sample.py", "seeing.py", "sky.py", "skyfile.py", "skyrun.py", "ui.py"}          # folder・stack の絵には関わらない
 
 

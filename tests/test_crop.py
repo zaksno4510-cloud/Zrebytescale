@@ -17,6 +17,7 @@ def test_the_box_is_read_in_px_and_in_shares():
             box_of(bad, (200, 100))
 
 
+@pytest.mark.slow
 def test_a_small_part_grows_better_than_by_smoothing_and_than_by_drawing_alone():
     T = cel(1024)
     s = small(T, 4)
@@ -63,6 +64,7 @@ def test_the_command_writes_the_part_and_keeps_the_picture(tmp_path):
     assert src.read_bytes() == was
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("method", ["auto", "kirei"])
 @pytest.mark.parametrize("box,k", [((60, 40, 7, 5), 73.), ((0, 0, 6, 6), 40.), ((122, 121, 6, 7), 200.)])
 def test_a_few_pixels_grow_hundreds_of_times_without_moving(method, box, k):
@@ -94,6 +96,7 @@ def test_the_edge_stays_crisp_however_near():
     assert abs(a - b) < .12 and wide < step(plain, 960)[1] * .5
 
 
+@pytest.mark.slow
 def test_two_colours_and_clear_parts_survive_the_way_in():
     line = np.full((96, 96, 3), 255, np.uint8)
     cv2.line(line, (10, 20), (80, 70), (0, 0, 0), 3)

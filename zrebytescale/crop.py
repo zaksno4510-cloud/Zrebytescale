@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import cv2
@@ -138,7 +139,7 @@ def run_cli(a) -> int:
         k = a.width / box[2] if a.width else a.scale
         big, told = crop(rgba, box, k, a.repair, a.method, a.strength, a.bokeh, [f for f, _ in pictures(a.clear)] if a.clear else None)
         a.out.parent.mkdir(parents=True, exist_ok=True)
-        PF.write(a.out, big, info)
+        PF.write(a.out, big, replace(info, grown=info.grown * k))
     except (CropError, FolderError, PF.PicFileError, OSError) as error:
         print(f"crop: {error}")
         return 2
@@ -146,6 +147,8 @@ def run_cli(a) -> int:
     print(f"{box[2]}×{box[3]} → {big.shape[1]}×{big.shape[0]} px（{k:.2f} 倍{'、' + mended if mended else ''}）　→ {a.out}")
     if a.clear:
         print(f"はっきりした絵から借りた所：{told['borrowed']:.0%}" if told.get("borrowed") else "渡された、はっきりした絵とは、同じ物と確かめられなかったので、何も借りていません")
+    if info.grown > 1 and k > 1:
+        print("もう大きくしてある絵です。大きくする前の絵から切り抜く方が、きれいです")
     if k > 4 and not told.get("borrowed"):
         print("4 倍を超えています。輪郭はなめらかになりますが、元の絵に無い細かさは増えません")
     return 0

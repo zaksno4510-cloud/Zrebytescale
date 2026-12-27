@@ -42,6 +42,7 @@ def far(a, b):
     return float(np.sqrt(np.mean((a - b)[4:-4, 4:-4] ** 2)))
 
 
+@pytest.mark.slow
 def test_closer_to_the_truth_than_one_frame():
     s, m = film(), done()
     t = truth(s)
@@ -52,6 +53,7 @@ def test_closer_to_the_truth_than_one_frame():
     assert .8 <= m.worth < 2                                             # レンズのぼけ .6 px では、8 倍にしても 1〜2 倍分しか写っていない
 
 
+@pytest.mark.slow
 def test_tracking_is_finer_than_a_pixel():
     s, m = film(), done()
     x, y, w, h = s.box
@@ -61,11 +63,13 @@ def test_tracking_is_finer_than_a_pixel():
         assert np.abs(np.stack(way(*q[:, :2].T), 1) - p[:, :2]).max() < .3
 
 
+@pytest.mark.slow
 def test_a_thing_that_stands_still_gains_no_detail():
     m = done(True)
     assert m.told["still"] and m.worth <= 1 and m.hold >= C.GENTLE
 
 
+@pytest.mark.slow
 def test_what_changed_its_shape_stays_as_in_the_chosen_frame():
     s = film()
     f = s.frames.copy()
@@ -97,6 +101,7 @@ def plain_car(shade):
     return np.stack(out), (55, 31, 45, 35), red
 
 
+@pytest.mark.slow
 def test_a_red_car_as_bright_as_the_road_does_not_turn_into_road():
     f, box, red = plain_car(lambda i: 1.)
     m = C.enlarge(getter(f), 8, box, K)
@@ -133,6 +138,7 @@ def test_the_road_is_not_mistaken_for_the_car_after_it_has_gone():
             assert abs(true[0] - 80) < 80 + w / 2                       # まるごと出て行ったあとのコマは、使わない
 
 
+@pytest.mark.slow
 def test_a_car_going_into_the_shade_keeps_the_brightness_of_the_chosen_frame():
     f, box, red = plain_car(lambda i: 1.12 - .015 * i)
     m = C.enlarge(getter(f), 8, box, K)
@@ -140,6 +146,7 @@ def test_a_car_going_into_the_shade_keeps_the_brightness_of_the_chosen_frame():
     assert np.abs(m.picture[inside].mean((0, 1)) - m.single[inside].mean((0, 1))).max() < 2
 
 
+@pytest.mark.slow
 def test_blurring_again_finds_a_planted_dot(monkeypatch):
     s, was = film(), C.Job.colour
     x, y = np.array(s.box[2:]) * K // 2 + C.ROOM * K
@@ -172,6 +179,7 @@ def test_back_is_the_exact_turn_of_go():
     assert np.allclose(L.go(np.ones_like(x)), 1, atol=1e-3)
 
 
+@pytest.mark.slow
 def test_finds_the_thing_that_moves():
     s = film()
     boxes = C.movers(getter(s.frames), len(s.frames), s.at)
@@ -206,6 +214,7 @@ def test_only_a_dark_picture_is_lifted():
     assert 1.4 * dark.mean() < b.mean() < 4 * dark.mean() and b.max() < 255
 
 
+@pytest.mark.slow
 def test_command(tmp_path, capsys):
     s = film()
     (tmp_path / "d").mkdir()
@@ -219,6 +228,7 @@ def test_command(tmp_path, capsys):
     assert (tmp_path / "o_1コマ.png").exists() and (tmp_path / "o_見やすい版.png").exists()
 
 
+@pytest.mark.slow
 def test_plain_words_when_it_cannot(tmp_path, capsys):
     s = film()
     w = cv2.VideoWriter(str(tmp_path / "a.avi"), cv2.VideoWriter_fourcc(*"FFV1"), 10, (320, 180))
