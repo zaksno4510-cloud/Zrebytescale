@@ -21,7 +21,7 @@ import cv2
 import numpy as np
 
 from . import inking as IK
-from . import lettering, room
+from . import lettering, rim, room
 from .clear import AGAIN, CEL, LUMA, STEPS, Dirt, Proof, even, firmer, flat_share, read, solve
 
 TILE, EDGE = 176, 24                     # 入力の px：いちどに解く升と、まわりに付けて後で落とす分
@@ -300,4 +300,4 @@ def enlarge(rgba: np.ndarray, size: tuple[int, int], teach: np.ndarray | None = 
         a = _edge(make(less(np.repeat(rgba[..., 3:], 3, 2)))[..., 1], rgba[..., 3])
     else:
         a = np.full(out.shape[:2], 255, np.uint8)
-    return np.dstack([out, a]), {**told, "ends": tuple(round(q, 1) for q in ends)}
+    return rim.finish(np.dstack([out, a]), rgba, True), {**told, "ends": tuple(round(q, 1) for q in ends)}

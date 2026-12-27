@@ -41,7 +41,7 @@ from ..room import free as _free
 from . import picfile as PF
 
 RECORD = "_拡大の記録.json"
-VERSION = 9               # 8: frames of a compressed film are trusted less beside lines; 7: deep grey pictures keep their brightness, colours of a JPEG are written whole; 6: kirei reads the blur in three ways, kukkiri; 5: numbered pictures are frames of one film; 4: kirei tells coloured detail from blots; 3: auto and the diagnosis; 2: a veil keeps its thinness (drawing.outline_up); what an older one made is made again
+VERSION = 10               # 8: frames of a compressed film are trusted less beside lines; 7: deep grey pictures keep their brightness, colours of a JPEG are written whole; 6: kirei reads the blur in three ways, kukkiri; 5: numbered pictures are frames of one film; 4: kirei tells coloured detail from blots; 3: auto and the diagnosis; 2: a veil keeps its thinness (drawing.outline_up); what an older one made is made again
 METHODS = ("auto", "kirei", "kukkiri", "split", "mend", "layers", "drawn")
 REDRAWN = ("kirei", "kukkiri")       # 傷みを自分で読んで、絵ぜんたいを描き上げる方法
 BOKEH = ("直す", "残す")
@@ -189,6 +189,7 @@ def one(rgba: np.ndarray, k: float, method: str = "auto", style: str = "cel", de
     """(the picture k times as large, what was done). k = 1: mended at its own size. way：もう決めてある直し方（連番）。
     strength・bokeh：kukkiri の、線を引き直す強さ（0〜100）と、最初からぼけている背景を直すか残すか。
     clear：同じ物を描いた、はっきりした絵の並び（ファイルの名前か RGBA）。消えた細部を、そこから借りる（borrow）。もう重ねてあれば、borrow.Found"""
+    from .. import rim
     from . import hardup as HU
     if not 1 <= k <= MOST:
         raise FolderError(f"倍率は 1〜{MOST:g} です（1 は大きさを変えずに直すだけ）")
@@ -207,7 +208,7 @@ def one(rgba: np.ndarray, k: float, method: str = "auto", style: str = "cel", de
     if colours is not None:
         if fill:                                          # the fill's own colour is one of the picture's
             pic = snap(pic, colours)
-        return (HU.enlarge(pic, size, colours) if k > 1 else pic), {**told, "way": "色数のまま", "colours": len(colours)}
+        return (rim.finish(HU.enlarge(pic, size, colours), pic, hard=True) if k > 1 else pic), {**told, "way": "色数のまま", "colours": len(colours)}
     found = None
     if clear:
         from .. import borrow
@@ -238,7 +239,7 @@ def one(rgba: np.ndarray, k: float, method: str = "auto", style: str = "cel", de
             out, how = enlarge(pic, size, style, way=way.more if way else None)
             return lent(out), {**told, "way": "auto", **how}
     from .enlarge_set import picture
-    return lent(picture(pic, k, method, style, thick, ink)), {**told, "way": method}
+    return lent(rim.finish(picture(pic, k, method, style, thick, ink), pic)), {**told, "way": method}
 
 
 def colours_of(pic: np.ndarray) -> np.ndarray:
