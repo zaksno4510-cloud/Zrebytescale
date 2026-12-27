@@ -1,6 +1,6 @@
 """監視カメラのような、画素の粗い動画から、動く物を 1 つ選んで、細かく直す。
 
-  1. 追う     見本のコマの枠の中の物を、前後のコマで追いかける（ずれ・大きさ・傾き。画素より細かく）
+  1. 追う     見本のコマの枠の中の物を、前後のコマで追いかける（ずれ・大きさ・傾き。広角の端では、曲がりも。画素より細かく）
   2. 解く     「レンズでぼけて、画素で平均されて、どのコマにもなる絵」を、全部のコマを同時に使って探す
   3. 決める   半分のコマで作った絵で、残り半分のコマを言い当ててみる。いちばん当たる、ぼけの幅と、戻す強さを使う
   4. 確かめる 半分ずつ別々に作った 2 枚が一致する細かさから、何倍までの拡大に意味があるかを出す。もう一度ぼかして、元のコマと合わない所も調べる
@@ -14,10 +14,20 @@ import numpy as np
 from scipy import fft as FT
 from scipy import sparse as SP
 
+from . import proof
+
 LUMA = np.float32((.299, .587, .114))
 ROOM = 6                   # px：枠のまわりに、余分に計算する幅
-BLURS = .3, .5, .7, .9, 1.2                       # px：試す、レンズのぼけ
-HOLDS = np.float64((.003, .01, .03, .1, .3, 1.))      # 試す、なめらかさの重み（1 コマの雑音の分散に対して）
+BLURS = .3, .45, .6, .75, .9, 1.2                  # px：試す、レンズのぼけ
+HOLDS = .3, .1, .03, .01, .003                     # 試す、なめらかさの重み
+EDGE = 4.                  # 0〜255（目で見る明るさ）：となりとの差がこれより大きい所は、縁とみて、ならす力を弱める
+EASE = .25                 # 暗い所ほど、同じ光の差が目には大きく見える。その効き方の上限を決める、明るさ（0〜1）
+TONE = 2.2                 # 画面の明るさ → 光の強さ。ぼけは、光の強さの上で起きる
+BEND = .97                 # 曲がった動きは、見せていないコマの外れがこの割合より小さくなる時だけ使う
+HALF = .7                  # 一致がこれより低い細かさは、「ある」と言わない
+STILL = 4                  # 物が写った場所がこれより少なければ、止まっているとみなす（細かさは増えない）
+APART = .5                 # px：物がこれだけ動くと、圧縮や画素の誤りが、別の出方になるとみなす
+TURNS = 12                 # 1 回の解き直しで、くり返す回数（設定を決める時と、仕上げで、同じにする）
 STEP = 1.06                # 大きさがこの比だけ違うコマは、別のぼけとして扱う
 
 
@@ -29,15 +39,38 @@ class CameraError(ValueError):
 class Shot:
     picture: np.ndarray                  # (h*k, w*k, 3) 0〜255：枠の中の、直した絵
     single: np.ndarray                   # 見本のコマを、そのまま拡大した絵
+    off_map: np.ndarray                  # (h*k, w*k)：もう一度ぼかして、元のコマと比べた食い違い。1 を超えた所は、雑音では説明できない
+    sure: np.ndarray                     # (h*k, w*k) 0〜1：同じ動きをしていて、重ねが効いた所
     scale: int
     box: tuple                           # 見本のコマでの枠（左・上・幅・高さ）
     used: list                           # 使ったコマの番号
     blur: float                          # 読んだレンズのぼけ（px）
     hold: float                          # 決めた、なめらかさの重み
     noise: float                         # 1 コマの雑音（0〜255）
-    worth: float                         # 意味のある拡大の倍率
-    told: tuple = ()                     # 見せていないコマを言い当てた時の外れ（1 コマの拡大・直した絵）
-    places: list = field(default_factory=list)
+    worth: float                         # 意味のある拡大の倍率（コマの画素の細かさを 1 として）
+    told: dict = field(default_factory=dict)      # その内訳
+    ways: list = field(default_factory=list)      # コマの画素 → 見本の画素
+
+
+@dataclass
+class Way:
+    """コマの画素 → 見本の画素 の動き。N：まっすぐな分（2×3）。Q：曲がりの分（2×3。mid を中心に unit で割った x²・xy・y² に掛ける）"""
+    N: np.ndarray
+    Q: np.ndarray = field(default_factory=lambda: np.zeros((2, 3)))
+    mid: tuple = (0., 0.)
+    unit: float = 1.
+
+    def __call__(self, x, y):
+        a, b = (x - self.mid[0]) / self.unit, (y - self.mid[1]) / self.unit
+        return tuple(self.N[i, 0] * x + self.N[i, 1] * y + self.N[i, 2] + self.Q[i, 0] * a * a + self.Q[i, 1] * a * b + self.Q[i, 2] * b * b for i in (0, 1))
+
+
+def light(a):
+    return np.float32(np.clip(np.float32(a) / 255, 0, 1) ** TONE * 255)
+
+
+def shown(a):
+    return np.float32(np.clip(np.float32(a) / 255, 0, 1) ** (1 / TONE) * 255)
 
 
 def grey(a: np.ndarray) -> np.ndarray:
@@ -49,31 +82,29 @@ def _slope(m):
     return cv2.Sobel(m, cv2.CV_32F, 1, 0, ksize=3, scale=.125), cv2.Sobel(m, cv2.CV_32F, 0, 1, ksize=3, scale=.125)
 
 
-def fit(model: np.ndarray, k: float, corner, sure: np.ndarray, frame: np.ndarray, N: np.ndarray, turns: int = 12, far: bool = True):
-    """frame の画素 → 見本の画素 の動き N（2×3）を直す。model：見本の細かい絵（k 倍、corner から。もう写りと同じだけぼかしてある）。sure：重み（model と同じ形）。
-    返す物：N・残りの外れ・使えた重みの割合"""
+def fit(model: np.ndarray, k: float, corner, sure: np.ndarray, frame: np.ndarray, way: Way, turns: int = 12, far: bool = True, bend: bool = False):
+    """frame の画素 → 見本の画素 の動きを直す。model：見本の細かい絵（k 倍、corner から。もう写りと同じだけぼかしてある）。sure：重み（model と同じ形）。
+    返す物：動き・残りの外れ・使えた重みの割合"""
     h, w = frame.shape
     H, W = model.shape
     gx, gy = _slope(model)
     whole = float(sure.sum()) / k ** 2
-    N = N.copy()
-    was, out = np.inf, (N, np.inf, 0.)
-    for _ in range(turns):
-        M = cv2.invertAffineTransform(N)                                 # 物が写っているあたりだけを見る
+    out = (way, np.inf, 0.)
+    for turn in range(turns):
+        M = cv2.invertAffineTransform(way.N)                             # 物が写っているあたりだけを見る
         ends = np.float64([[0, 0, 1], [W / k, 0, 1], [0, H / k, 1], [W / k, H / k, 1]])
         ends[:, :2] += corner
         q = ends @ M.T
         x0, y0 = np.clip(np.floor(q.min(0)).astype(int), 0, (w, h))
         x1, y1 = np.clip(np.ceil(q.max(0)).astype(int) + 1, 0, (w, h))
         if x1 - x0 < 4 or y1 - y0 < 4:
-            return out
-        yy, xx = np.mgrid[y0:y1, x0:x1].astype(np.float32)
-        X, Y = (np.float32(((N[i, 0] * xx + N[i, 1] * yy + N[i, 2]) - corner[i] + .5) * k - .5) for i in (0, 1))
-        get = lambda a: cv2.remap(a, X, Y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)          # noqa: E731, B023
-        m, ax, ay, s = (get(a) for a in (model, gx, gy, sure))
+            break
+        yy, xx = np.mgrid[y0:y1, x0:x1].astype(np.float64)
+        X, Y = (np.float32((v - c + .5) * k - .5) for v, c in zip(way(xx, yy), corner))
+        m, ax, ay, s = (cv2.remap(a, X, Y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0) for a in (model, gx, gy, sure))
         y = frame[y0:y1, x0:x1]
         if s.sum() < .3 * whole * max(abs(np.linalg.det(M[:, :2])), .05):
-            return out
+            break
         t = s / s.sum()
         my, mm = float((t * y).sum()), float((t * m).sum())
         gain = float(np.clip((t * (y - my) * (m - mm)).sum() / max((t * (m - mm) ** 2).sum(), 1e-6), .5, 2.))
@@ -82,36 +113,44 @@ def fit(model: np.ndarray, k: float, corner, sure: np.ndarray, frame: np.ndarray
         t = s / (1 + (r / (3 * size)) ** 2) ** 2                         # 別の動きをする所（背景・隠れた所）は、軽くする
         cost = float(np.sqrt((t * r ** 2).sum() / t.sum()))
         if cost < out[1]:
-            out = (N.copy(), cost, float(t.sum() / max(s.sum(), 1e-9)))
-        cx, cy = xx - (x0 + x1) / 2, yy - (y0 + y1) / 2
-        unit = max(x1 - x0, y1 - y0) / 2
-        J = [ax, ay] if far and _ < 3 else [ax, ay, ax * cx / unit, ax * cy / unit, ay * cx / unit, ay * cy / unit]
-        J = np.stack([j.ravel() for j in J], 1) * gain * k
-        J = np.concatenate([J, np.ones((J.shape[0], 1), np.float32)], 1)
+            out = (way, cost, float(t.sum() / max(s.sum(), 1e-9)))
+        mid, unit = ((x0 + x1) / 2, (y0 + y1) / 2), max(x1 - x0, y1 - y0) / 2
+        if bend:                                                         # 曲がりの中心は、はじめに決めた所のまま
+            if way.unit == 1.:
+                way = Way(way.N, way.Q, mid, unit)
+            mid, unit = way.mid, way.unit
+        a, b = np.float32((xx - mid[0]) / unit), np.float32((yy - mid[1]) / unit)
+        terms = [np.ones_like(a)] + ([] if far and turn < 3 else [a, b]) + ([a * a, a * b, b * b] if bend else [])
+        J = np.stack([(g * v).ravel() for v in terms for g in (ax, ay)] + [np.ones(a.size, np.float32)], 1)
+        J[:, :-1] *= gain * k
         A = J.T @ (J * t.ravel()[:, None])
-        A[np.diag_indices(len(A))] += 1e-4 * np.trace(A) / len(A)
-        d = np.linalg.solve(A, J.T @ (t * r).ravel())
-        step = np.zeros((2, 3))
-        step[:, 2] = np.clip(d[:2], -2, 2)
-        if len(d) > 3:
-            step[0, :2], step[1, :2] = d[2:4] / unit, d[4:6] / unit
-            step[:, 2] -= step[:, :2] @ ((x0 + x1) / 2, (y0 + y1) / 2)
-        N = N + step
-        if np.abs(d[:-1]).max() < 2e-3 and (len(d) > 3 or not far):
+        n = len(terms)
+        stiff = np.full(len(A), 1e-4)
+        if n == 6:
+            stiff[6:12] = 1e-2
+        A[np.diag_indices(len(A))] += stiff * np.trace(A) / len(A)
+        d = np.linalg.solve(A, J.T @ (t * r).ravel())[:-1].reshape(n, 2).T
+        N, Q = way.N.copy(), way.Q.copy()
+        N[:, 2] += np.clip(d[:, 0], -2, 2)
+        if n >= 3:
+            N[:, :2] += d[:, 1:3] / unit
+            N[:, 2] -= d[:, 1:3] @ mid / unit
+        if n == 6:
+            Q += d[:, 3:6]
+        way = Way(N, Q, way.mid, way.unit)
+        if np.abs(d).max() < 2e-3 and (n > 1 or not far):
             break
-        was = cost
-    del was
     return out
 
 
 def follow(frames, at: int, box, reach: int):
-    """見本のコマの枠の物を、前と後ろへ 1 コマずつ追う。返す物：{コマ: (N, 外れ, 割合)}"""
+    """見本のコマの枠の物を、前と後ろへ 1 コマずつ追う。返す物：{コマ: (動き, 外れ, 割合)}"""
     x, y, w, h = box
     g = grey(frames(at))
     m = cv2.resize(cv2.GaussianBlur(g, (0, 0), .7)[y:y + h, x:x + w], None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
     v, u = np.mgrid[:h * 2, :w * 2]
     sure = np.float32(np.exp(-2 * (((u + .5) / w - 1) ** 4 + ((v + .5) / h - 1) ** 4)))                   # まん中ほど重く
-    out = {at: (np.float64([[1, 0, 0], [0, 1, 0]]), 0., 1.)}
+    out = {at: (Way(np.float64([[1, 0, 0], [0, 1, 0]])), 0., 1.)}
     for way in (1, -1):
         N, before = out[at][0], None
         for i in range(1, reach + 1):
@@ -119,7 +158,7 @@ def follow(frames, at: int, box, reach: int):
             if f is None:
                 break
             f = cv2.GaussianBlur(grey(f), (0, 0), .7)
-            guess = N if before is None else N + (N - before)            # 同じ速さで動いているとして、当たりを付ける
+            guess = N if before is None else Way(2 * N.N - before.N)     # 同じ速さで動いているとして、当たりを付ける
             best = min((fit(m, 2, (x, y), sure, f, q) for q in ((guess, N) if before is not None else (N,))), key=lambda r: r[1])
             if not np.isfinite(best[1]) or best[2] < .35:
                 break
@@ -132,13 +171,13 @@ def follow(frames, at: int, box, reach: int):
 class Lens:
     """見本の細かい絵 → 全部のコマの画素。と、その正確な逆向き（転置）"""
     def __init__(self, places: list, spans: list, k: int, corner, size, blur: float):
-        """places：コマの画素 → 見本の画素（2×3）。spans：コマごとの、計算する画素の場所（(n, 2)：横・縦）"""
+        """places：コマの画素 → 見本の画素。spans：コマごとの、計算する画素の場所（(n, 2)：横・縦）"""
         self.size, self.k = size, k
         H, W = size
         self.pad = p = 2 * k
         self.full = FT.next_fast_len(H + 2 * p), FT.next_fast_len(W + 2 * p)
         fy, fx = np.fft.fftfreq(self.full[0])[:, None], np.fft.rfftfreq(self.full[1])[None]
-        big = np.array([np.sqrt(abs(np.linalg.det(N[:, :2]))) for N in places])
+        big = np.array([np.sqrt(abs(np.linalg.det(v.N[:, :2]))) for v in places])
         kind = np.rint(np.log(big) / np.log(STEP)).astype(int)
         self.parts = []
         self.where = np.zeros(len(places), int)
@@ -149,7 +188,7 @@ class Lens:
             rows, cols, vals, n = [], [], [], 0
             for j in here:
                 q = spans[j]
-                X, Y = (((places[j][i, 0] * q[:, 0] + places[j][i, 1] * q[:, 1] + places[j][i, 2]) - corner[i] + .5) * k - .5 + p for i in (0, 1))
+                X, Y = ((v - c + .5) * k - .5 + p for v, c in zip(places[j](*q.T.astype(float)), corner))
                 x0, y0 = np.floor(X).astype(int), np.floor(Y).astype(int)
                 a, b = X - x0, Y - y0
                 for dx, dy, v in ((0, 0, (1 - a) * (1 - b)), (1, 0, a * (1 - b)), (0, 1, (1 - a) * b), (1, 1, a * b)):
@@ -193,36 +232,37 @@ class Lens:
         return np.concatenate([parts[j] for j in self.order])
 
 
-def _rough(x):
-    """なめらかさ：となりとの差を小さくする向き"""
-    out = np.zeros_like(x)
-    dy, dx = np.diff(x, axis=0), np.diff(x, axis=1)
-    out[:-1] -= dy
-    out[1:] += dy
-    out[:, :-1] -= dx
-    out[:, 1:] += dx
-    return out
+def solve(lens: Lens, y: np.ndarray, hold: float, x: np.ndarray, seen: np.ndarray | None = None, turns: int = TURNS, rounds: int = 2) -> np.ndarray:
+    """x から始めて、全部のコマを説明できる絵へ（共役勾配法）。hold：なめらかさの重み（コマの数を掛けた物）。縁のある所は、ならす力を弱めて解き直す。
+    seen：明るさの絵（なめらかさは、目で見る明るさの上で量る。None なら、光の強さのまま）"""
+    x = np.float32(x).copy()
+    ease = 1.
+    if seen is not None:                                                 # 光の差 → 目で見る明るさの差
+        ease = np.maximum(cv2.GaussianBlur(shown(seen), (0, 0), lens.k / 2) / 255, EASE)[..., None] ** (1 - TONE) / TONE
+    for turn in range(rounds + 1):
+        dy, dx = np.diff(x, axis=0, append=x[-1:]) * ease, np.diff(x, axis=1, append=x[:, -1:]) * ease
+        slope = np.sqrt((dx ** 2 + dy ** 2).sum(2, keepdims=True) / EDGE ** 2 + 1) if turn else 1.
+        q = np.float32(np.broadcast_to(hold * ease ** 2 / slope, x.shape[:2] + (1,)))
 
-
-def solve(lens: Lens, y: np.ndarray, w: np.ndarray, hold: float, x: np.ndarray, turns: int = 30) -> np.ndarray:
-    """w：画素ごとの重み（1 が、ふつうの雑音）。hold：なめらかさの重み"""
-    w = w[:, None]
-    # 同じ場所を何度も写した分、効き方が変わらないように、画素 1 つあたりにそろえる
-    A = lambda v: lens.back(w * lens.go(v)) + hold * _rough(v)           # noqa: E731
-    r = lens.back(w * (y - lens.go(x))) - hold * _rough(x)
-    p, rr = r.copy(), float((r * r).sum())
-    end = 1e-7 * rr
-    x = x.copy()
-    for _ in range(turns):
-        q = A(p)
-        a = rr / max(float((p * q).sum()), 1e-20)
-        x += np.float32(a) * p
-        r -= np.float32(a) * q
-        new = float((r * r).sum())
-        if new < end:
-            break
-        p = r + np.float32(new / rr) * p
-        rr = new
+        def pull(v):
+            a, b = np.diff(v, axis=1, append=v[:, -1:]) * q, np.diff(v, axis=0, append=v[-1:]) * q              # noqa: B023
+            out = -a - b
+            out[:, 1:] += a[:, :-1]
+            out[1:] += b[:-1]
+            return out
+        r = lens.back(y - lens.go(x)) - pull(x)
+        p, rr = r.copy(), float((r * r).sum())
+        end = 1e-7 * rr
+        for _ in range(turns):
+            z = lens.back(lens.go(p)) + pull(p)
+            a = rr / max(float((p * z).sum()), 1e-20)
+            x += np.float32(a) * p
+            r -= np.float32(a) * z
+            new = float((r * r).sum())
+            if new < end:
+                break
+            p = r + np.float32(new / rr) * p
+            rr = new
     return x
 
 
@@ -232,64 +272,64 @@ RGB = np.float32(np.linalg.inv(YUV))
 TINT = 6.                  # 色味は、明るさよりこの倍なめらかだとする（動画は、色味を半分の細かさでしか持っていない）
 
 
-def _spans(places, ids, box, size, frames_shape):
+def _spans(ways, box, shape):
     """コマごとの、枠の中を写した画素の場所"""
     x, y, w, h = box
     out = []
-    for N in places:
-        M = cv2.invertAffineTransform(N)
-        q = np.float64([[a, b, 1] for a in (x - 2, x + w + 2) for b in (y - 2, y + h + 2)]) @ M.T
+    for v in ways:
+        M = cv2.invertAffineTransform(v.N)
+        q = np.float64([[a, b, 1] for a in (x - 4, x + w + 4) for b in (y - 4, y + h + 4)]) @ M.T
         lo = np.maximum(np.ceil(q.min(0)).astype(int), 0)
-        hi = np.minimum(np.floor(q.max(0)).astype(int), (frames_shape[1] - 1, frames_shape[0] - 1))
+        hi = np.minimum(np.floor(q.max(0)).astype(int), (shape[1] - 1, shape[0] - 1))
         g = np.mgrid[lo[1]:max(hi[1] + 1, lo[1]), lo[0]:max(hi[0] + 1, lo[0])].reshape(2, -1)[::-1].T
-        u = g @ N[:, :2].T + N[:, 2]
-        out.append(g[(u[:, 0] >= x - 3) & (u[:, 0] <= x + w + 2) & (u[:, 1] >= y - 3) & (u[:, 1] <= y + h + 2)])
+        a, b = v(*g.T.astype(float))
+        out.append(g[(a >= x - 3) & (a <= x + w + 2) & (b >= y - 3) & (b <= y + h + 2)])
     return out
 
 
 class Job:
     """1 つの物を、決まった動きで解く"""
-    def __init__(self, frames, ids, places, box, k):
-        self.frames, self.ids, self.places, self.box, self.k = frames, list(ids), list(places), box, k
+    def __init__(self, frames, ids, ways, box, k):
+        self.ids, self.ways, self.k = ids, ways, k
         x, y, w, h = box
         self.corner, self.size = (x - ROOM, y - ROOM), ((h + 2 * ROOM) * k, (w + 2 * ROOM) * k)
-        first = frames(self.ids[0])
-        self.spans = _spans(self.places, self.ids, box, self.size, first.shape)
-        self.seen = [np.float32(frames(i)[q[:, 1], q[:, 0]]) @ YUV.T for i, q in zip(self.ids, self.spans)]
-        self.weigh = [np.ones(len(q), np.float32) for q in self.spans]
+        self.spans = _spans(ways, box, frames(ids[0]).shape)
+        self.seen = [light(frames(i)[q[:, 1], q[:, 0]]) @ YUV.T for i, q in zip(ids, self.spans)]
+        self.every = list(range(len(ids)))
+        self.halves = self.every[::2], self.every[1::2]
 
     def lens(self, which, blur):
-        L = Lens([self.places[j] for j in which], [self.spans[j] for j in which], self.k, self.corner, self.size, blur)
-        return L, L.lined([self.seen[j] for j in which]), L.lined([self.weigh[j] for j in which])
+        L = Lens([self.ways[j] for j in which], [self.spans[j] for j in which], self.k, self.corner, self.size, blur)
+        return L, L.lined([self.seen[j] for j in which])
 
-    def solve(self, which, blur, hold, x, turns=30, lens=None):
-        L, y, w = lens or self.lens(which, blur)
-        n = len(which)
-        out = [solve(L, y[:, c:c + 1], w, hold * n * (1 if c == 0 else TINT), x[..., c:c + 1], turns) for c in range(3)]
-        return np.concatenate(out, 2)
+    def colour(self, L, y, hold, x):
+        n = hold * len(L.long)
+        return np.concatenate([solve(L, y[:, c:c + 1], n * (1 if c == 0 else TINT), x[..., c:c + 1], x[..., 0]) for c in range(3)], 2)
 
-    def parts(self, lens, flat, which):
-        """go の並びを、コマごとに分ける"""
-        cut = np.cumsum([0] + lens.long)
-        return {which[j]: flat[cut[i]:cut[i + 1]] for i, j in enumerate(lens.order)}
+    def predict(self, sure, noise, start, blurs, holds):
+        """半分のコマで作った絵で、残り半分のコマを言い当てた時の外れ：{(ぼけ, 重み): 外れ}"""
+        table = {}
+        for blur in blurs:
+            (A, a), (B, b) = (self.lens(h, blur) for h in self.halves)
+            weigh, b = B.go(sure[..., None])[:, 0].clip(0), shown(b[:, 0])
+            for hold in holds:
+                x = solve(A, a[:, :1], hold * len(self.halves[0]), start[..., :1], start[..., 0])
+                e = np.minimum(np.abs(shown(B.go(x)[:, 0]) - b), 4 * noise + 4)
+                table[blur, hold] = float(np.sqrt((weigh * e ** 2).sum() / weigh.sum()))
+        return table
 
-    def left(self, L, y, x):
-        """コマごとの外れ（明るさ）を、コマの上でならした物と、見本の細かい絵の上に集めた物"""
-        r = y[:, 0] - L.go(x[..., :1])[:, 0]
-        return r
 
-    def onto(self, L, v):
-        """画素ごとの値を、見本の絵の上に集めて平均する"""
-        one = L.back(np.ones((len(v), 1), np.float32))
-        return (L.back(np.float32(v)[:, None]) / np.maximum(one, 1e-3 * float(one.max())))[..., 0]
+def onto(L: Lens, v: np.ndarray) -> np.ndarray:
+    """画素ごとの値を、見本の細かい絵の上に集めて平均する"""
+    one = L.back(np.ones((len(v), 1), np.float32))
+    return (L.back(np.float32(v)[:, None]) / np.maximum(one, 1e-3 * float(one.max())))[..., 0]
 
 
 def alike(a: np.ndarray, b: np.ndarray, k: int, sure: np.ndarray, both: bool) -> float:
-    """2 枚が一致する、いちばん細かい波（コマの 1 px あたりの波の数）。both：別々に作った半分ずつ（合わせた絵の確かさに直す）"""
+    """2 枚が一致する、いちばん細かい波を、倍率で言う（1：コマの画素で写せる限界）。both：別々に作った半分ずつ（合わせた絵の確かさに直す）"""
     h, w = a.shape
     soft = np.outer(np.hanning(h + 2)[1:-1], np.hanning(w + 2)[1:-1]) ** .5 * sure
-    level = lambda v: (v - (v * soft).sum() / soft.sum()) * soft         # noqa: E731
-    A, B = FT.rfft2(level(a)), FT.rfft2(level(b))
+    A, B = (FT.rfft2((v - (v * soft).sum() / max(soft.sum(), 1e-9)) * soft) for v in (a, b))
     f = np.hypot(np.fft.fftfreq(h)[:, None], np.fft.rfftfreq(w)[None]) * k
     step = max(.05, 1.5 * k / min(h, w))
     r = np.rint(f / step).astype(int)
@@ -297,94 +337,120 @@ def alike(a: np.ndarray, b: np.ndarray, k: int, sure: np.ndarray, both: bool) ->
     c = total((A * B.conj()).real) / np.maximum(np.sqrt(total(np.abs(A) ** 2) * total(np.abs(B) ** 2)), 1e-9)
     if both:
         c = 2 * np.maximum(c, 0) / (1 + np.maximum(c, 0))
-    n = int(.5 * k / step)
-    bad = np.flatnonzero(c[1:n + 1] < HALF)
-    return float((bad[0] + .5) * step if len(bad) else .5 * k)
+    bad = np.flatnonzero(c[1:int(.5 * k / step) + 1] < HALF)
+    return 2 * float((bad[0] + .5) * step if len(bad) else .5 * k)
 
 
-HALF = .7                  # 一致がこれより低い細かさは、「ある」と言わない
+def _places(ways, box) -> int:
+    """物のまん中が写った画素の場所が、何か所に散らばっているか（止まった物は 1）"""
+    x, y, w, h = box
+    at = [cv2.invertAffineTransform(v.N) @ (x + w / 2, y + h / 2, 1) for v in ways]
+    return len({tuple(np.rint(p / APART).astype(int)) for p in at})
 
 
 def enlarge(frames, at: int, box, scale: int = 4, reach: int = 30, say=None) -> Shot:
-    """frames(i) → (縦, 横, 3) 0〜255 か、無ければ None。at：見本のコマ。box：その中の物の枠（左・上・幅・高さ）"""
+    """frames(i) → (縦, 横, 3) 0〜255 か、無ければ None。at：見本のコマ。box：その中の物の枠（左・上・幅・高さ）。reach：前と後ろへ、何コマまで使うか"""
     say = say or (lambda t: None)
     first = frames(at)
     if first is None:
         raise CameraError("見本のコマがありません")
     H, W = first.shape[:2]
-    x, y, w, h = (int(v) for v in box)
+    x, y, w, h = box = tuple(int(v) for v in box)
     if not (0 <= x and 0 <= y and x + w <= W and y + h <= H and w >= 12 and h >= 12):
         raise CameraError(f"枠が画面（{W}×{H}）からはみ出ているか、小さすぎます（12 px 以上）")
     if not 2 <= scale <= 8:
         raise CameraError("倍率は 2〜8 です")
     say("前後のコマで、物を追っています")
-    road = follow(frames, at, (x, y, w, h), reach)
+    road = follow(frames, at, box, reach)
     ids = sorted(road)
     if len(ids) < 4:
         raise CameraError("物を追えたコマが 4 コマありません（枠を物に合わせるか、見本のコマを変えてください）")
+    ways = [road[i][0] for i in ids]
     k = min(scale, 4)
-    places = [road[i][0] for i in ids]
     corner = x - ROOM, y - ROOM
-    size = (h + 2 * ROOM) * k, (w + 2 * ROOM) * k
 
     def plain(k):
-        X, Y = np.meshgrid((np.arange((w + 2 * ROOM) * k) + .5) / k - .5 + corner[0], (np.arange((h + 2 * ROOM) * k) + .5) / k - .5 + corner[1])
-        return cv2.remap(np.float32(first), np.float32(X), np.float32(Y), cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
-    start = np.float32(plain(k) @ YUV.T)
+        X, Y = np.meshgrid(*((np.arange((n + 2 * ROOM) * k) + .5) / k - .5 + c for n, c in zip((w, h), corner)))
+        return np.clip(cv2.remap(np.float32(first), np.float32(X), np.float32(Y), cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE), 0, 255)
+    start = light(plain(k)) @ YUV.T
+    size = start.shape[:2]
     inside = np.zeros(size, np.float32)
     inside[ROOM * k:-ROOM * k, ROOM * k:-ROOM * k] = 1
-    blur, hold, sure = .6, .03, None
+    fy, fx = np.fft.fftfreq(size[0])[:, None] * k, np.fft.rfftfreq(size[1])[None] * k
     say(f"{len(ids)} コマを追えました。ぼけの幅と、戻す強さを決めています")
-    for turn in range(2):
-        J = Job(frames, ids, places, (x, y, w, h), k)
-        every = list(range(len(ids)))
-        L = J.lens(every, blur)
-        X = J.solve(every, blur, hold, start, 15, L)
-        r = J.left(L[0], L[1], X)
+
+    def again(ids, ways, blur, hold, bend):
+        """直した絵を作り、背景を分け、その絵で動きを読み直す"""
+        J = Job(frames, ids, ways, box, k)
+        L, seen = J.lens(J.every, blur)
+        X = solve(L, seen[:, :1], hold * len(ids), start[..., :1], start[..., 0])
+        r = shown(L.go(X)[:, 0]) - shown(seen[:, 0])
         noise = 1.4826 * float(np.median(np.abs(r))) + .3
-        wrong = np.sqrt(np.maximum(cv2.GaussianBlur(J.onto(L[0], r ** 2), (0, 0), 1. * k), 0))
+        wrong = np.sqrt(np.maximum(cv2.GaussianBlur(onto(L, r ** 2), (0, 0), k), 0))
         sure = np.float32(1 / (1 + (wrong / (3 * noise)) ** 4)) * inside                        # 背景のように、別の動きをする所は小さい
-        see = X[..., 0]                                                  # 直した絵を、写りと同じだけぼかして、動きを読み直す
-        fy, fx = np.fft.fftfreq(size[0])[:, None] * k, np.fft.rfftfreq(size[1])[None] * k
-        model = np.float32(FT.irfft2(FT.rfft2(see) * np.sinc(fy) * np.sinc(fx) * np.exp(-2 * (np.pi * blur) ** 2 * (fy ** 2 + fx ** 2)), size))
-        new = [fit(model, k, corner, sure, grey(frames(i)), N, 8, far=False) for i, N in zip(ids, places)]
-        old = float(np.median([q[1] for q in new]))
-        keep = [j for j, q in enumerate(new) if np.isfinite(q[1]) and q[1] < 2.5 * old and q[2] > .4 or ids[j] == at]
-        ids, places = [ids[j] for j in keep], [new[j][0] if np.isfinite(new[j][1]) else places[j] for j in keep]
-        # 決める：半分で作って、残りの半分を言い当てる
-        J = Job(frames, ids, places, (x, y, w, h), k)
-        a, b = list(range(0, len(ids), 2)), list(range(1, len(ids), 2))
-        table = {}
-        for q in BLURS:
-            La, Lb = J.lens(a, q), J.lens(b, q)
-            weigh = Lb[0].go(sure[..., None])[:, 0].clip(0)
-            Z = start[..., :1]
-            for g in HOLDS[::-1]:
-                Z = solve(La[0], La[1][:, :1], La[2], g * len(a), Z, 12)
-                e = np.abs(Lb[0].go(Z)[:, 0] - Lb[1][:, 0])
-                e = np.minimum(e, 4 * noise + 4)
-                table[q, float(g)] = float(np.sqrt((weigh * e ** 2).sum() / weigh.sum()))
-        blur, hold = min(table, key=table.get)
+        model = np.float32(FT.irfft2(FT.rfft2(X[..., 0]) * np.sinc(fy) * np.sinc(fx) * np.exp(-2 * (np.pi * blur) ** 2 * (fy ** 2 + fx ** 2)), size))
+        new = [fit(model, k, corner, sure, grey(light(frames(i))), v, 8, False, bend) for i, v in zip(ids, ways)]
+        most = 2.5 * float(np.median([q[1] for q in new]))
+        keep = [j for j, q in enumerate(new) if q[1] < most and q[2] > .4 or ids[j] == at]
+        ids, ways = [ids[j] for j in keep], [new[j][0] for j in keep]
+        return ids, ways, sure, noise, Job(frames, ids, ways, box, k)
+    ids, ways, sure, noise, J = again(ids, ways, .6, .03, False)
+    if len(ids) < 4:
+        raise CameraError("同じ物を写したコマが 4 コマありません")
+    table = J.predict(sure, noise, start, BLURS[1:5], HOLDS[1:])
+    blur, hold = min(table, key=table.get)
+    straight = again(ids, ways, blur, hold, False)
+    curved = again(ids, ways, blur, hold, True)
+    tables = [q[4].predict(sure, straight[3], start, BLURS, HOLDS) for q in (straight, curved)]
+    curve = min(tables[1].values()) < BEND * min(tables[0].values())
+    ids, ways, sure, noise, J = curved if curve else straight
+    table = tables[int(curve)]
+    blur, hold = min(table, key=table.get)
     say(f"ぼけ {blur} px・重み {hold:g} に決めました。仕上げています")
-    J = Job(frames, ids, places, (x, y, w, h), k)
-    every = list(range(len(ids)))
-    halves = [solve(q[0], q[1][:, :1], q[2], hold * len(p), start[..., :1], 25)[..., 0] for p in (a, b) for q in (J.lens(p, blur),)]
+    # 意味のある倍率 1：半分ずつ別々に作った 2 枚の一致
+    halves = [shown(solve(L, v[:, :1], hold * len(p), start[..., :1], start[..., 0])[..., 0]) for p in J.halves for L, v in (J.lens(p, blur),)]
     fine = alike(*halves, k, sure, True)
-    # 物差し：答えの分かる絵を、同じ動き・同じぼけ・同じ雑音で写して、戻るかを見る
+    # 意味のある倍率 2：答えの分かる物差しの絵を、同じ動き・同じぼけ・同じ雑音で写して、戻るか。止まった物の誤りは、何コマ重ねても消えない
     rng = np.random.default_rng(0)
-    L = J.lens(every, blur)
+    L, seen = J.lens(J.every, blur)
+    X = J.colour(L, seen, hold, start)
+    off = float(1.4826 * np.median(np.abs(L.go(X[..., :1])[:, 0] - seen[:, 0]))) + .3
+    spread = min(_places(ways, box), len(ids))
     test = cv2.GaussianBlur(np.float32(rng.normal(0, 1, size)), (0, 0), .5)
-    test = test / test.std() * max(float(X[..., 0][sure > .5].std()) if (sure > .5).any() else 20., 5.)
-    shot = L[0].go(test[..., None]) + np.float32(rng.normal(0, noise, (len(L[1]), 1)))
-    ruler = alike(solve(L[0], shot, L[2], hold * len(every), np.zeros((*size, 1), np.float32), 40)[..., 0], test, k, sure, False)
+    solid = sure > .5
+    test = test / test.std() * max(float(X[..., 0][solid].std()) if solid.any() else 20., 5.)
+    shot = L.go(test[..., None]) + np.float32(rng.normal(0, off * np.sqrt(len(ids) / spread), (len(seen), 1)))
+    ruler = alike(solve(L, shot, hold * len(ids), np.zeros((*size, 1), np.float32), None, 3 * TURNS, 0)[..., 0], test, k, sure, False)
+    worth = min(fine, ruler, *((1.,) if spread < STILL else ()))
+    # 検査：直した絵をもう一度ぼかして、元のコマと比べる
+    said, got = (onto(L, shown(v)) for v in (L.go(X[..., :1])[:, 0], seen[:, 0]))
+    off_map = proof.misfit(said, got, noise / np.sqrt(spread), k) * (sure > .5)
     if scale != k:
-        k2, J2 = scale, Job(frames, ids, places, (x, y, w, h), scale)
-        start, sure2 = np.float32(plain(k2) @ YUV.T), cv2.resize(sure, None, fx=k2 / k, fy=k2 / k, interpolation=cv2.INTER_LINEAR)
-        out, sure, k = J2.solve(every, blur, hold * (k2 / k) ** 0, start, 40), sure2, k2
-    else:
-        out = J.solve(every, blur, hold, start, 40, L)
+        J = Job(frames, ids, ways, box, scale)
+        start = light(plain(scale)) @ YUV.T
+        X = J.colour(*J.lens(J.every, blur), hold, start)
+        sure, off_map = (cv2.resize(v, start.shape[1::-1], interpolation=cv2.INTER_LINEAR) for v in (sure, off_map))
+        k = scale
     single = plain(k)
-    s = cv2.GaussianBlur(np.clip(sure * 1.6 - .3, 0, 1), (0, 0), .5 * k)[..., None]
-    out = out @ RGB.T * s + single * (1 - s)
+    s = cv2.GaussianBlur(np.clip(sure * 1.6 - .3, 0, 1), (0, 0), .5 * k)[..., None]                 # 別の動きをする背景は、見本のコマのまま
+    out = shown(X @ RGB.T) * s + single * (1 - s)
     cut = np.s_[ROOM * k:-ROOM * k, ROOM * k:-ROOM * k]
-    return Shot(np.clip(out, 0, 255)[cut], np.clip(single, 0, 255)[cut], k, (x, y, w, h), ids, blur, hold, noise, 2 * min(fine, ruler), (fine, ruler), places)
+    return Shot(out[cut], single[cut], off_map[cut], s[cut][..., 0], k, box, ids, blur, hold, noise, worth, {"halves": fine, "ruler": ruler, "places": spread, "curved": curve, "miss": min(table.values()), "bend": min(tables[1].values()) / min(tables[0].values())}, ways)
+
+
+def movers(frames, many: int, at: int, least: int = 12) -> list:
+    """見本のコマの、動く物の枠（大きい順）。ほかのコマの真ん中の値を、背景とみなす"""
+    pick = [frames(int(i)) for i in np.unique(np.linspace(0, many - 1, 25).astype(int))]
+    pick = np.stack([cv2.GaussianBlur(grey(a), (0, 0), 1.) for a in pick if a is not None])
+    back = np.median(pick, 0)
+    noise = 1.4826 * float(np.median(np.abs(pick - back))) + .5
+    on = np.uint8(np.abs(cv2.GaussianBlur(grey(frames(at)), (0, 0), 1.) - back) > 5 * noise + 6)
+    on = cv2.morphologyEx(cv2.morphologyEx(on, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)), cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
+    n, _, stat, _ = cv2.connectedComponentsWithStats(on, connectivity=8)
+    H, W = on.shape
+    out = []
+    for x, y, w, h, area in sorted(stat[1:n].tolist(), key=lambda q: -q[4]):
+        x0, y0, x1, y1 = max(x - 2, 0), max(y - 2, 0), min(x + w + 2, W), min(y + h + 2, H)
+        if x1 - x0 >= least and y1 - y0 >= least:
+            out.append((x0, y0, x1 - x0, y1 - y0))
+    return out
