@@ -127,6 +127,7 @@ body.over main{box-shadow:inset 0 0 0 3px var(--main)}
 <table><tbody>
 <tr><th>写真・連番画像</th><td>手持ち撮影や連番の画像向けです。計測・観察に使用する場合は「輪郭の補完を行わない」を選択してください。</td></tr>
 <tr><th>恒星・星野</th><td>望遠鏡で撮影した複数の写真向けです。補完は行いません。恒星一覧も出力します。</td></tr>
+<tr><th>出力範囲（恒星・星野）</th><td>「全画像の範囲」は、向きを変えて撮影した写真をつなぎ、1 枚の広い画像にします。隣り合う写真が 3 割ほど重なるように撮影してください。撮影していない部分は黒（FITS では空白値）になります。</td></tr>
 <tr><th>月・惑星・太陽</th><td>動画または連番画像向けです。大気の揺らぎによるぼけも補正します。</td></tr>
 <tr><th>使用フレーム</th><td>鮮明に写っている順に、合成に使用する割合を指定します。</td></tr>
 <tr><th>出力形式</th><td>解析ソフトで続けて処理する場合は FITS を推奨します。</td></tr>
@@ -167,8 +168,8 @@ const HOW=[['stack','写真・連番画像'],['sky','天体（恒星・星野）
 let over=false,S={items:[],jobs:[],out:''},live=false;
 const store=(()=>{try{return JSON.parse(localStorage.zrebytescale||'{}')}catch{return {}}})();
 const u={tab:'finish',view:'cut',split:50,zoom:1,x:0,y:0,on:{},checked:new Set(),box:{},at:{},draw:false,kind:null,hurts:{},movers:{},clear:[],text:'',seenJob:null,
- method:'kirei',scale:'2',strength:100,bokeh:false,how:'stack',stackScale:2,moonScale:1,skyScale:2,best:100,plain:false,kindF:'png',camScale:4,reach:30,...store};
-const keep=()=>{const q={};for(const k of ['tab','view','method','scale','strength','bokeh','how','stackScale','moonScale','skyScale','best','plain','kindF','camScale','reach'])q[k]=u[k];try{localStorage.zrebytescale=JSON.stringify(q)}catch{}};
+ method:'kirei',scale:'2',strength:100,bokeh:false,how:'stack',stackScale:2,moonScale:1,skyScale:2,best:100,area:'one',plain:false,kindF:'png',camScale:4,reach:30,...store};
+const keep=()=>{const q={};for(const k of ['tab','view','method','scale','strength','bokeh','how','stackScale','moonScale','skyScale','best','area','plain','kindF','camScale','reach'])q[k]=u[k];try{localStorage.zrebytescale=JSON.stringify(q)}catch{}};
 if(!TABS[u.tab])u.tab='finish';
 const mine=()=>S.items.filter(i=>i.tab===u.tab),now=()=>mine().find(i=>i.id===u.on[u.tab])||mine()[0];
 const chosen=()=>{const a=mine();if(u.tab==='stack')return a.filter(i=>!u.checked.has('-'+i.id));if(u.tab==='camera')return now()?[now()]:[];const c=a.filter(i=>u.checked.has(i.id));return c.length?c:now()?[now()]:[]};
@@ -189,7 +190,7 @@ function shot(){                                                      // 今、�
  const after={src:url('/api/made',{j:g.j.id,n:m.n}),name:label(m)};
  const before=plain?{src:url('/api/made',{j:g.j.id,n:plain.n}),name:'処理前のフレーム'}:{src:src(S.items.find(q=>q.id===g.j.base)||i),name:'処理前'};
  const part=!plain&&g.j.box?g.j.box:null;
- return{i,g,opts,m,before,after,part,w:part?part[2]:i.w,h:part?part[3]:i.h,free:!!plain};
+ return{i,g,opts,m,before,after,part,w:part?part[2]:i.w,h:part?part[3]:i.h,free:!!plain,wide:g.j.wide};
 }
 let shown='',size=[1,1],lastShot=null;
 function stage(force){
@@ -197,12 +198,12 @@ function stage(force){
  for(const q of ['#top','#low','#view'])$(q).hidden=none;$('#empty').hidden=!none;
  const film=!none&&u.tab==='camera';$('#film').hidden=!film;document.body.classList.toggle('film',film);
  if(none){const t=TABS[u.tab];$('#eH').textContent=t.head;shown='';return}
- const drawing=u.draw,two=s.after&&u.view==='two'&&!drawing,only=s.after&&u.view==='after'&&!drawing,cut=s.after&&u.view==='cut'&&!drawing;
+ const drawing=u.draw,two=s.after&&u.view==='two'&&!drawing,only=s.after&&(u.view==='after'||s.wide&&u.view==='cut')&&!drawing,cut=s.after&&u.view==='cut'&&!s.wide&&!drawing;   // 広い絵は、写っている範囲が処理前と違うので、重ねて比べない
  const mark=JSON.stringify([s.before.src,s.after&&s.after.src,two,only,cut,drawing,s.part]);
  if(force||mark!==shown){
   if(!shown.startsWith(JSON.stringify([s.before.src]).slice(0,-1))){u.zoom=1;u.x=u.y=0}
   shown=mark;const V=$('#view');V.replaceChildren();
-  const img=(p,part)=>{const e=el('img',{src:p.src,alt:p.name,draggable:'false'});e._part=part;e.onload=()=>{e.classList.toggle('big',true);if(s.free&&!s.sized){s.sized=1;s.w=e.naturalWidth;s.h=e.naturalHeight;lay()}};e.onerror=()=>say('画像を表示できませんでした：'+p.name);return e};
+  const img=(p,part)=>{const e=el('img',{src:p.src,alt:p.name,draggable:'false'});e._part=part;e.onload=()=>{e.classList.toggle('big',true);if(s.wide&&p===s.after){e._own=[e.naturalWidth,e.naturalHeight];lay()}if(s.free&&!s.sized){s.sized=1;s.w=e.naturalWidth;s.h=e.naturalHeight;lay()}};e.onerror=()=>say('画像を表示できませんでした：'+p.name);return e};
   const pane=(...c)=>{const sh=el('div',{class:'sheet'},...c),p=el('div',{class:'pane'+(drawing?' draw':'')},sh);p._s=sh;hold(p);return p};
   const tag=(p,side)=>el('span',{class:'tag '+side,text:p.name});
   const whole=drawing?null:s.part,first=drawing?{src:src(s.i),name:'処理前'}:s.before;
@@ -213,9 +214,9 @@ function stage(force){
  lay();bars(s);
 }
 function lay(){
- const s=lastShot;if(!s||over)return;const full=u.draw,W=full?s.i.w:s.w,H=full?s.i.h:s.h;
+ const s=lastShot;if(!s||over)return;const full=u.draw;let told=[full?s.i.w:s.w,full?s.i.h:s.h];
  for(const p of document.querySelectorAll('.pane')){
-  const w=p.clientWidth,h=p.clientHeight;if(!w||!h)continue;const fit=Math.min(w/W,h/H),k=fit*u.zoom;
+  const w=p.clientWidth,h=p.clientHeight,own=p._s.firstChild._own,[W,H]=own||(full?[s.i.w,s.i.h]:[s.w,s.h]);if(own)told=own;if(!w||!h)continue;const fit=Math.min(w/W,h/H),k=fit*u.zoom;
   const mx=Math.max(0,(W*k-w)/2),my=Math.max(0,(H*k-h)/2);u.x=Math.max(-mx,Math.min(mx,u.x));u.y=Math.max(-my,Math.min(my,u.y));
   const L=(w-W*k)/2+u.x,T=(h-H*k)/2+u.y;size=[k,L,T];
   Object.assign(p._s.style,{left:L+'px',top:T+'px',width:W*k+'px',height:H*k+'px'});
@@ -227,7 +228,7 @@ function lay(){
   if(whole&&b)put(el('div',{class:'box'}),b);
   else if(whole&&u.tab==='camera')for(const m of (u.movers[s.i.id+':'+atOf(s.i)]||[]))put(el('button',{class:'mover',css:u.draw?{pointerEvents:'none'}:{},'aria-label':'この移動体を対象にする',onpointerdown:e=>e.stopPropagation(),onclick:()=>{u.box[s.i.id]=m;draw()}}),m);
  }
- $('#zoomT').textContent=`${W} × ${H} px`+(s.after&&s.g?'':'');
+ $('#zoomT').textContent=`${told[0]} × ${told[1]} px`;
 }
 function slide(c,p){
  const go=e=>{const r=p.getBoundingClientRect();u.split=Math.max(0,Math.min(100,100*(e.clientX-r.left)/r.width));lay()};
@@ -250,7 +251,7 @@ function zoomTo(z,cx,cy,p){p=p||$('.pane');if(!p)return;const r=p.getBoundingCli
 const seg=(at,list,on,pick)=>$(at).replaceChildren(...list.map(([v,n])=>el('button',{type:'button','aria-pressed':String(on(v)),text:n,onclick:()=>pick(v)})));
 function bars(s){
  $('#views').hidden=!s.after||u.draw;$('#kinds').hidden=!s.after||u.draw||!s.opts||s.opts.length<2;
- seg('#views',[['cut','スライダー比較'],['two','並べて比較'],['after','処理後のみ']],v=>v===u.view,v=>{u.view=v;keep();stage()});
+ seg('#views',[['cut','スライダー比較'],['two','並べて比較'],['after','処理後のみ']].slice(s.wide?1:0),v=>v===(s.wide&&u.view==='cut'?'after':u.view),v=>{u.view=v;keep();stage()});
  if(s.opts)seg('#kinds',s.opts.map(m=>[label(m),label(m)]),v=>v===label(s.m),v=>{u.kind=v;stage()});
  seg('#zooms',[[1,'全体表示'],[2,'200 %'],[4,'400 %']],v=>Math.abs(v-u.zoom)<.01,v=>zoomTo(v));
  const b=$('#boxB'),has=u.box[s.i.id];b.hidden=u.tab==='stack';b.setAttribute('aria-pressed',String(u.draw));b.textContent=u.draw?'範囲指定をやめる':has?'範囲指定を解除':u.tab==='camera'?'対象物を指定':'範囲を指定';
@@ -286,7 +287,8 @@ function side(){
   const k={stack:'stackScale',sky:'skyScale',moon:'moonScale'}[u.how];
   c.push(sec('出力サイズ',group(u.how==='stack'?'k4':'k3',(u.how==='stack'?[1,2,3,4]:[1,2,3]).map(v=>[v,v===1?'等倍':v+' 倍']),u[k],set(k))));
   if(u.how==='stack')c.push(sec('オプション',el('label',{class:'line'},el('input',{type:'checkbox',id:'plain',checked:u.plain,onchange:e=>set('plain',false)(e.target.checked)}),'輪郭の補完を行わない')));
-  else{if(u.how==='moon')c.push(sec('使用フレーム（鮮明度順）',group('k4',[[25,'25 %'],[50,'50 %'],[75,'75 %'],[100,'すべて']],u.best,set('best'))));
+  else{if(u.how==='sky')c.push(sec('出力範囲',group('k2',[['one','基準画像の範囲'],['all','全画像の範囲']],u.area,set('area'))));
+   if(u.how==='moon')c.push(sec('使用フレーム（鮮明度順）',group('k4',[[25,'25 %'],[50,'50 %'],[75,'75 %'],[100,'すべて']],u.best,set('best'))));
    c.push(sec('出力形式',group('k3',[['png','PNG'],['tif','TIFF'],['fits','FITS']],u.kindF,set('kindF'))))}
  }else{
   const b=u.box[i.id];c.push(sec('対象物',el('span',{class:'dim',text:b?`範囲指定：${b[2]} × ${b[3]} px`:'自動検出'})));
@@ -307,7 +309,7 @@ const tidy=t=>t.replace(/^(folder|crop|letter|stack|sky|moon|camera): /,'');
 async function start(){
  const i=now(),c=chosen();if(!i)return;const q={tab:u.tab,items:c.map(x=>x.id)};
  if(u.tab==='finish')Object.assign(q,{method:u.method,scale:u.scale,strength:u.strength,bokeh:u.bokeh,box:c.length===1?u.box[c[0].id]||null:null,text:c.length===1&&u.box[c[0].id]?u.text:'',clear:u.clear.filter(x=>mine().some(m=>m.id===x)&&!q.items.includes(x))});
- else if(u.tab==='stack')Object.assign(q,{how:u.how,scale:u[{stack:'stackScale',sky:'skyScale',moon:'moonScale'}[u.how]],best:u.best,plain:u.plain,kind:u.kindF});
+ else if(u.tab==='stack')Object.assign(q,{how:u.how,scale:u[{stack:'stackScale',sky:'skyScale',moon:'moonScale'}[u.how]],best:u.best,wide:u.area==='all',plain:u.plain,kind:u.kindF});
  else Object.assign(q,{at:atOf(i),box:u.box[i.id]||null,scale:u.camScale,reach:u.reach});
  u.draw=false;await api('/api/run',q);await look();
 }

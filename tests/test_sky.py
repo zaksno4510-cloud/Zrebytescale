@@ -406,3 +406,109 @@ def test_the_picture_for_eyes_shows_faint_light_and_makes_none_up():
     seen = R.look(np.float32((cloud + stars)[..., None] + slope + noise + 50), err, at, 1.5 * 2.3548).astype(float).mean(2)
     corner = seen[260:, 230:][away[260:, 230:]]
     assert np.median(seen[175:205, 90:130]) > np.median(corner) + 12                                                       # 街明かりの傾きの中でも、星雲が見える
+
+
+SIDE = 144
+
+
+@pytest.fixture(scope="module")
+def strip():
+    """横に向きを変えながら撮った写真 15 枚（5 か所 × 3 枚）。両端の写真は、まん中の写真と重ならない"""
+    s = N.sky(400, stars=420, pairs=0, wide=False, seed=5)
+    n = 400 * N.FINE
+    y, x = (np.mgrid[:n, :n].astype(np.float32) + .5) / N.FINE - .5
+    s.wide = np.float32(25 * np.exp(-(((x - 120) / 60) ** 2 + ((y - 200) / 25) ** 2) / 2))
+    r = np.random.default_rng(5)
+    shots = [N.part(s, [SIDE / 2 + 2 + g * 62 + r.uniform(-6, 6), 200 + r.uniform(-12, 12)], SIDE, i) for i, g in enumerate(g for g in range(5) for _ in range(3))]
+    return s, shots, stack(lambda i: shots[i].photo[..., None], 15, 1, at=7, wide=True)
+
+
+def test_photos_that_never_meet_the_base_are_joined_through_others(strip):
+    s, shots, d = strip
+    assert all(q.move is not None for q in d.seen)
+    alone = stack(lambda i: shots[i].photo[..., None], 15, 1, at=7)       # 省いた時：基準の写真の範囲だけ
+    assert alone.picture.shape[:2] == (SIDE, SIDE) and alone.corner == (0, 0) and sum(q.move is not None for q in alone.seen) < 15
+    assert d.picture.shape[1] > 2.5 * SIDE and d.picture.shape[0] < 1.4 * SIDE
+    c = np.float64([(SIDE - 1) / 2] * 2)
+    for q, h in zip(d.seen, shots):                                      # どの写真のまん中も、答えの場所に
+        true = shots[7].move @ [*(np.linalg.inv(h.move[:, :2]) @ (c - h.move[:, 2])), 1]
+        assert np.linalg.norm(np.linalg.inv(q.move[:, :2]) @ (c - q.move[:, 2]) - true) < .2
+
+
+def test_stars_of_a_joined_sky_are_where_they_should_be(strip):
+    s, shots, d = strip
+    M = shots[7].move
+    true = s.stars[:, :2] @ M[:, :2].T + M[:, 2]
+    far, i = cKDTree(true).query(d.stars[:, :2])
+    assert (far > 1.5).sum() <= 2                                        # 無い星を作らない
+    x, y = (true - d.corner).T
+    h, w = d.picture.shape[:2]
+    inside = (x > 6) & (y > 14) & (x < w - 7) & (y < h - 15)
+    inside[inside] &= d.cover[np.rint(y[inside]).astype(int), np.rint(x[inside]).astype(int)] >= 3
+    bright = inside & (s.stars[:, 2] > 2000) & (cKDTree(true).query(true, 2)[0][:, 1] > 6)
+    assert bright.sum() > 25 and (cKDTree(d.stars[:, :2]).query(true[bright])[0] < .5).mean() > .95
+    ok = (far < .5) & (s.stars[i, 2] > 3000)
+    ratio = d.stars[ok, 2] / s.stars[i[ok], 2]
+    left, right = d.stars[ok, 0] < 0, d.stars[ok, 0] > SIDE              # 基準に写っていない左右の空でも、写真の足りない端でも、明るさがそろう
+    assert left.sum() > 8 and right.sum() > 8 and abs(np.median(ratio[left]) / np.median(ratio[right]) - 1) < .06
+    alone = cKDTree(true).query(true, 2)[0][i[ok], 1] > 8
+    assert np.ptp(np.percentile(ratio[alone], [10, 90])) < .12
+
+
+def test_the_joined_sky_has_no_steps_and_keeps_the_blank(strip):
+    s, shots, d = strip
+    assert np.isnan(d.picture[d.cover < .5]).all() and np.isfinite(d.picture[d.cover > .5]).all() and (d.used[d.cover < .5] == 0).all()
+    soft = cv2.resize(s.wide, None, fx=1 / N.FINE, fy=1 / N.FINE, interpolation=cv2.INTER_AREA)
+    h, w = d.picture.shape[:2]
+    V = np.linalg.inv(np.vstack([shots[7].move, [0, 0, 1]]))[:2]
+    V[:, 2] += V[:, :2] @ np.float64(d.corner)
+    true = cv2.warpAffine(soft, V, (w, h), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP)
+    sky, disc = R._apart(np.float32(d.picture), np.nan_to_num(d.error.mean(2), nan=1e9), np.column_stack([d.stars[:, :2] - d.corner, d.stars[:, 2]]), d.fwhm)
+    x, y = (s.stars[:, :2] @ shots[7].move[:, :2].T + shots[7].move[:, 2] - d.corner).T
+    gy, gx = np.mgrid[:h, :w]
+    for a, b in zip(x[s.stars[:, 2] > 1000], y[s.stars[:, 2] > 1000]):   # 端で切れていて、表に載らない星も隠す
+        disc = np.maximum(disc, np.hypot(gx - a, gy - b) < 12)
+    on = np.float32((disc == 0) & (d.cover >= 2))
+    mean = lambda a: cv2.GaussianBlur(np.nan_to_num(a) * on, (0, 0), 8) / np.maximum(cv2.GaussianBlur(on, (0, 0), 8), 1e-3)          # noqa: E731
+    off = (mean(d.picture[..., 0]) - mean(true))[on > 0]
+    y, x = np.nonzero(on)
+    x, y = x / w - .5, y / w
+    J = np.column_stack([np.ones(len(x)), x, y, x * x])                  # つないだ写真全体にわたる、とてもゆるい傾きと反りは、小さな写真では決まりきらない
+    slow = J @ np.linalg.lstsq(J, off, rcond=None)[0]
+    assert true.max() > 20 and np.std(off - slow) < 2 and np.ptp(slow) < 12
+    v = R.look(d.picture, d.error, np.column_stack([d.stars[:, :2] - d.corner, d.stars[:, 2]]), d.fwhm)
+    assert (v[d.cover < .5] == 0).all() and v[d.cover > .5].std() > 5
+
+
+def test_the_command_joins_the_sky(tmp_path, strip, capsys):
+    s, shots, d = strip
+    folder = tmp_path / "写真"
+    folder.mkdir()
+    for i in range(3, 12):
+        F.write_fits(folder / f"a{i:02d}.fits", {"SCI": shots[i].photo}, {"CRPIX1": (72.5, ""), "CRPIX2": (72.5, ""), "CRVAL1": (83., ""), "CRVAL2": (5., ""), "CTYPE1": ("RA---TAN", ""), "CTYPE2": ("DEC--TAN", "")}, [])
+    assert main(["sky", str(folder), "-o", str(tmp_path / "一.fits"), "--scale", "1", "--at", "4"]) == 0
+    assert "--wide" in capsys.readouterr().out                           # 向きが違う写真だと知らせる
+    assert main(["sky", str(folder), "-o", str(tmp_path / "広.fits"), "--scale", "1", "--at", "4", "--wide"]) == 0
+    assert "--wide" not in capsys.readouterr().out
+    one, wide = F.opened(tmp_path / "一.fits"), F.opened(tmp_path / "広.fits")
+    assert wide.size[1] > 1.6 * one.size[1]
+    rows = list(csv.reader(open(tmp_path / "広_星.csv", encoding="utf-8-sig")))[1:]
+    dx = {round(float(q[2]) - float(q[0]), 2) for q in rows}
+    assert len(dx) <= 2 and abs(float(wide.cards["CRPIX1"]) - 72.5 - np.mean(list(dx))) < .02          # 空の上の場所の見出しも、ずれた分だけ動く
+
+
+def test_a_colour_camera_joins_the_sky():
+    s = N.sky(300, stars=260, pairs=0, wide=False, seed=6)
+    r, y, x = np.random.default_rng(6), *np.mgrid[:SIDE, :SIDE]
+    where, photos, shots = [(y % 2 == 0) & (x % 2 == 0), y % 2 != x % 2, (y % 2 == 1) & (x % 2 == 1)], [], []
+    for i in range(12):
+        h = N.part(s, [74 + i // 4 * 75 + r.uniform(-8, 8), 150 + r.uniform(-8, 8)], SIDE, i, fwhm=4.)
+        a, level = h.photo, np.median(h.photo)
+        photos.append(np.float32(sum(w * ((a - level) * f + level) for w, f in zip(where, (1., .6, .3))))[..., None])
+        shots.append(h)
+    d = stack(lambda i: photos[i], 12, 1, at=5, bayer="RGGB", wide=True)
+    M = shots[5].move
+    true = s.stars[:, :2] @ M[:, :2].T + M[:, 2]
+    far, i = cKDTree(true).query(d.stars[:, :2])
+    assert all(q.move is not None for q in d.seen) and d.picture.shape[2] == 3 and d.picture.shape[1] > 1.7 * SIDE
+    assert (far > 2).sum() <= 2 and np.median(far[s.stars[i, 2] > 3000]) < .15
