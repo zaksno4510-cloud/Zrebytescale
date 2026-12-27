@@ -204,25 +204,31 @@ TABLES = {n: [np.float64(r.split()) / (1e3 if n == "V" else 1e4) for r in rows] 
 
 
 def _read(f, pair, total, noise, count, vary, cut):
-    """残ったぼけの強さ：（粗さ・揺れ px）。f：細かさ（1 px あたりの波の数）。pair：重ねた絵の、雑音を除いた強さ。total：1 コマの強さの平均"""
-    share = np.clip(pair / np.maximum(total, 1e-12), 1e-4, 1)
+    """残ったぼけの強さ：（粗さ・揺れ px）。f：細かさ（1 px あたりの波の数）。pair：重ねた絵の、雑音を除いた強さ。total：1 コマの強さの平均。vary：（細かさ, コマごとのばらつき）
+
+    先に、大まかな模様のコマごとのばらつきから、粗さを決める。細かい所のばらつきは、合わせ残した揺れでふくらむので使わない（使うと、荒れた空でも 5 くらいと読む）。
+    そのあと、1 コマの強さに比べて、重ねた絵がどれだけ弱くなったかから、合わせ残した揺れを決める"""
+    share = np.log(np.clip(pair / np.maximum(total, 1e-12), 1e-4, 1))
     ok = (f > .02) & (f < min(cut * .95, .48)) & (total > .05 * noise["one"]) & (pair > 3 * noise["mean"] / np.sqrt(20))
     if ok.sum() < 4:
         return None
+    lost = lambda s: 2 * np.log(_table(s, "M", f / cut)) - np.log(_table(s, "S", f / cut))          # noqa: E731  この粗さだけで弱まる分
     err = np.sqrt(4 * noise["mean"] / np.maximum(pair, 1e-12) / count + .03 ** 2 + (.05 * noise["one"] / np.maximum(total, 1e-12)) ** 2)
-    best = None
-    for s in np.arange(1, 10.01, .2):
-        line = 2 * np.log(_table(s, "M", f / cut)) - np.log(_table(s, "S", f / cut))
-        spread = _table(s, "V", vary[0] / cut)
-        for shake in np.arange(0, 2.01, .05):
-            cost = (np.abs(np.log(share) - line + 4 * np.pi ** 2 * shake ** 2 * f ** 2) / err)[ok].mean()
-            cost += VARY * np.abs(np.log(np.maximum(vary[1], 1e-2) / np.maximum(spread * SMALL, 1e-2))).mean() if len(vary[0]) else 0
-            if best is None or cost < best[0]:
-                best = cost, float(s), float(shake)
-    return best[1:]
+    fair = [s for s in np.arange(1, 10.01, .1) if np.average((lost(s) - share)[ok], weights=1 / err[ok]) > -EXCUSE] or [1.]
+    broad = (vary[0] > .03) & (vary[0] <= max(BROAD * cut, .08))
+    if broad.any():
+        seen = np.log(np.maximum(vary[1][broad], 1e-2))
+        rough = min(fair, key=lambda s: np.abs(seen - np.log(np.maximum(_table(s, "V", vary[0][broad] / cut) * SMALL, 1e-2))).mean())
+    else:
+        rough = min(fair, key=lambda s: (np.abs(share - lost(s)) / err)[ok].mean())
+    gap = (lost(rough) - share)[ok]
+    shake = min(np.arange(0, 3.01, .05), key=lambda q: (f[ok] * np.abs(gap - 4 * np.pi ** 2 * q ** 2 * f[ok] ** 2)).sum())
+    return float(rough), float(shake)
 
 
-VARY, SMALL, MOST = 2., .75, 12.      # 手がかり「コマごとのばらつき」の重み・表との比（7 本の自作動画で、かけ過ぎない側に合わせた）・戻す強さの上限
+SMALL, MOST = .38, 12.                # コマごとのばらつきの、表との比（効く波の数でそろえた後）・戻す強さの上限
+BROAD = .16                           # 粗さを読む、大まかな模様の範囲（望遠鏡の限界を 1 として、ここまで）
+EXCUSE = .25                          # 重ねても弱まっていないのに、ばらつきだけが大きい時（雲で明るさが変わった、など）は、ばらつきを信じない。その食い違いの上限（対数）
 LENS = 20.                # 望遠鏡のぼけまで戻す時の、強さの上限
 
 
@@ -270,25 +276,62 @@ def _dark(a: np.ndarray):
     return on if on.mean() > .15 else None
 
 
-def _finish(plain, gap, f, u, back, trust, read, lens, dot) -> np.ndarray:
-    """ぼけを戻した絵。u：細かさ（望遠鏡の限界を 1 として）。gap：雑音の見本。dot：望遠鏡の見分けられる大きさ（この絵の px）
+def _finish(plain, gap, f, u, back, trust, read, lens, dot, tidy=True) -> np.ndarray:
+    """ぼけを戻した絵。u：細かさ（望遠鏡の限界を 1 として）。gap：雑音の見本。dot：望遠鏡の見分けられる大きさ（この絵の px）。tidy：空に残った雑音の、暗い側をならす
 
     望遠鏡のぼけは、限界に近いほど控えめに戻す。そこで増えた細かさを、同じように戻した雑音と場所ごとに比べて、雑音より強い所だけを足す"""
     if not lens:
         return np.stack([_undone(plain[..., c], f, back, trust, read) for c in range(plain.shape[2])], 2)
-    dark = _dark(plain)
+    dark = far = _dark(plain)
+    if dark is not None:                                                 # 空の明るさは、ぼけを戻した絵の、惑星から遠い半分で読む（戻す前の絵では、荒れた空で惑星の光がにじんで明るい。それより暗い所を消すと、輪郭が痩せる）
+        away = cv2.distanceTransform(np.uint8(np.pad(dark, 1, mode="edge")), cv2.DIST_L2, 5)[1:-1, 1:-1]
+        far = dark & (away >= np.median(away[dark]))
     gain = back * (np.clip(1 - u ** 2, 0, 1) / np.maximum(np.interp(u, FINE, IDEAL), 1e-4)) ** lens
     even = lambda a: cv2.GaussianBlur(a ** 2, (0, 0), WIDE * dot)          # noqa: E731
     out = []
     for c in range(plain.shape[2]):
         a, n = plain[..., c], gap[..., c]
-        sky = None if dark is None else float(np.median(a[dark]))
+        sky = None if far is None else float(np.median(_undone(a, f, gain, trust, read, LENS)[far]))
         air = _undone(a, f, back, trust, read)
         more = _undone(a, f, gain, trust, read, LENS, sky) - air
         noise = _undone(n, f, gain, trust, read, LENS) - _undone(n, f, back, trust, read)
         x = air + more * np.clip(1 - DOUBT * even(noise) / np.maximum(even(more), 1e-12), 0, 1)
-        out.append(x if sky is None else np.maximum(x, sky))
+        out.append(x if sky is None else np.maximum(x, max(sky, float(np.median(x[far]))) if tidy else sky))
     return np.stack(out, 2)
+
+
+RIM = 2.                 # 惑星の輪郭で確かめる時に許す、にじみのずれ（控えめに戻した時の何倍まで）
+
+
+def _rim(plain, gap, f, u, back, trust, read, dot) -> float:
+    """惑星の輪郭で、読んだぼけが強すぎないかを確かめる。返すのは、戻す強さに掛ける指数（1＝読んだまま）
+
+    まわりは黒い空と分かっているので、戻した絵をもう一度ぼかせば、輪郭のにじみが元と合うはず。ぼけを強く読みすぎていると、合わなくなる。
+    弱すぎる方は、輪郭からは分からないので、強める向きには使わない。黒い空が無い絵では、何もしない"""
+    if _dark(plain) is None:
+        return 1.
+    grey, noise = plain.mean(2, keepdims=True), gap.mean(2, keepdims=True)
+    g = cv2.GaussianBlur(grey[..., 0], (0, 0), .75 * dot)
+    low, high = np.percentile(g, 5), np.percentile(g, 90)
+    on = np.uint8(g > low + .35 * (high - low))
+    disc = lambda r: cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * round(r) + 1,) * 2)          # noqa: E731
+    band = cv2.dilate(on, disc(5 * dot)) > cv2.erode(on, disc(2 * dot))
+    if not band.any() or band.all():
+        return 1.
+    e = 32
+    h, w = (n + 2 * e for n in g.shape)
+    ring = _ring(h, w)
+    keep = np.where(u < 1, trust, 0)
+    pixel = np.float32((np.sinc(np.fft.fftfreq(h) * read)[:, None] * np.sinc(np.fft.rfftfreq(w) * read)[None]) ** 2) if read else 1.
+    run = lambda a, k: FT.irfft2(FT.rfft2(np.pad(np.float32(a), e, mode="reflect")) * k, (h, w))[e:-e, e:-e]       # noqa: E731
+    same = run(grey[..., 0], np.float32(np.interp(ring, f, keep)))
+
+    def miss(k):
+        x = _finish(grey, noise, f, u, back ** k, trust, read, 1., dot, False)[..., 0]
+        r = run(x, np.float32(np.interp(ring, f, keep * np.interp(u, FINE, IDEAL) / np.maximum(back, 1e-6) ** k)) * pixel) - same
+        return float(np.sqrt(np.mean((r[band] - np.median(r[~band])) ** 2)))
+    least = miss(.6)
+    return next((k for k in (1., .95, .9, .85, .8, .75, .7) if miss(k) <= RIM * least), .6)
 
 
 def _again(shown, plain, gap, f, u, back, trust, read, lens, dot) -> np.ndarray:
@@ -428,6 +471,15 @@ def together(load, many: int, bayer: np.ndarray | None = None, scale: int = 1, b
     small = _Places(ref, size)
     sr = np.minimum((_ring(size, size) * per / 2 + .5).astype(int), 35)
     tiles = lambda a: np.stack([np.bincount(sr.ravel(), q.ravel(), 36) for q in a])     # noqa: E731
+    power = np.abs(small.R) ** 2                                         # 輪郭のように向きのそろった模様は、同じ細かさの波が少ししか無く、平均が効かずにばらつきが大きく見える。その分（効く波の割合）
+    both = np.full(power.shape[1:], 2.)
+    both[:, 0] = 1
+    if size % 2 == 0:
+        both[:, -1] = 1
+    one, two = tiles(power * both), tiles(power ** 2 * both)
+    even = (one ** 4 / np.maximum(two, 1e-30)).sum(0) / np.maximum((one ** 2).sum(0), 1e-30) / np.maximum(np.bincount(sr.ravel(), both.ravel(), 36), 1)
+    lit = lambda a: np.maximum([float((a[y:y + small.p, x:x + small.p] * small.w).sum()) for y in small.ys for x in small.xs], 1e-6)      # noqa: E731  場所ごとの明るさ
+    bright = lit(ref)
 
     def straight(i, a):
         g = _grey(a, raw)
@@ -448,7 +500,7 @@ def together(load, many: int, bayer: np.ndarray | None = None, scale: int = 1, b
             den = None
         Y = FT.rfft2((flat - flat.mean()) * win)
         Z = np.abs(FT.rfft2((g - g.mean()) * win)) ** 2
-        P = FT.rfft2(small._cut(flat)) * small.R.conj()
+        P = FT.rfft2(small._cut(flat)) * small.R.conj() / np.clip(lit(flat) / bright, .2, 5.)[:, None, None]      # 雲で明るさが変わった分は、空気の揺れと数えない
         return num, den, inside, Y, around(Z), float(np.median(Z[calm] / tame[calm])) / LOG2, tiles(P.real), tiles(P.imag), float(np.sqrt(np.mean((u - u.mean()) ** 2 + (v - v.mean()) ** 2))), like
     half = 2                                                             # 半分ずつ別に重ねた 2 枚の一致から、本物の細かさを確かめる
     num, den = np.zeros((half, H, W, colours)), np.zeros((half, H, W, colours), np.float32)
@@ -489,8 +541,8 @@ def together(load, many: int, bayer: np.ndarray | None = None, scale: int = 1, b
     noise = {"one": floor, "mean": np.maximum(around(Y2) / N - pair, 1e-12) / N}
     sf = np.arange(36) / (per / 2)
     mean2 = ((real / N) ** 2).sum(0)
-    vary = np.sqrt(np.maximum((real2 / N - (real / N) ** 2 - imag2 / N + (imag / N) ** 2).sum(0) / np.maximum(mean2, 1e-12), 0))
-    ok = (sf > .05) & (sf < .5 * cut) & (sf < .45)
+    vary = np.sqrt(even * np.maximum((real2 / N - (real / N) ** 2 - imag2 / N + (imag / N) ** 2).sum(0) / np.maximum(mean2, 1e-12), 0))
+    ok = (sf > .03) & (sf < .5 * cut) & (sf < .45)
     got = _read(f, pair, total, noise, count, (sf[ok], vary[ok]), cut)
     # 4. 戻す
     power = np.maximum(pair, 0)
@@ -512,6 +564,8 @@ def together(load, many: int, bayer: np.ndarray | None = None, scale: int = 1, b
         plain, off = _one_place(plain)
     if strength > 0:
         read = float(scale) if raw or scale > 1 else 0.
+        if got is not None:
+            back = back ** _rim(plain, gap, f / scale, f / cut, back, trust, read, scale / cut)
         shown = _finish(plain, gap, f / scale, f / cut, back ** strength, trust, read, lens, scale / cut)
     else:
         shown = plain.copy()
