@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bench"))
 import moonvideo as V  # noqa: E402
 
 from zrebytescale import moon as M  # noqa: E402
-from zrebytescale import moonrun, skyfile  # noqa: E402
+from zrebytescale import moonrun, proof, skyfile  # noqa: E402
 from zrebytescale.cli import main  # noqa: E402
 
 EDGE = 30
@@ -72,6 +72,18 @@ def test_ringed_planet_gets_no_dark_halo():
 def test_two_halves_tell_how_fine_the_detail_is_proven():
     good, few = (stacked(film(many=n)).agreed for n in (120, 16))
     assert 0 < few < good <= 1
+
+
+def test_blurring_the_result_again_finds_what_was_made_up():
+    v = film()
+    m, d = M.together(lambda i: v.frames[i][..., None], 120)
+    assert proof.share(m.off_map, 16) > .97
+    y, x = np.unravel_index(np.argmax(cv2.GaussianBlur(m.plain[..., 0], (0, 0), 20)), m.plain.shape[:2])
+    fake = m.picture.copy()
+    yy, xx = np.mgrid[:fake.shape[0], :fake.shape[1]]
+    fake[..., 0] += .15 * np.ptp(m.plain) * np.exp(-((yy - y) ** 2 + (xx - x) ** 2) / 8)
+    off = M._again(fake, d["plain"], d["gap"], d["f"], d["u"], d["back"], d["trust"], d["read"], 1., 2.)
+    assert m.off_map[y, x] < 1 < off[y, x]
 
 
 def test_nothing_is_drawn_on_a_ball_without_marks():

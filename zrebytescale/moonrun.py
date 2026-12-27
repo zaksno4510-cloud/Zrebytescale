@@ -9,6 +9,7 @@ import cv2
 import numpy as np
 
 from . import __version__
+from . import proof
 from . import skyfile as F
 from .frames import _order
 from .moon import MoonError, together
@@ -98,8 +99,12 @@ def run(items, out, scale: int = 1, best: float = 100., strength: float = 1., le
             F.write_fits(path, a, {"NCOMBINE": (d.used, "frames used"), "ZSCALE": (scale, "finer than the frames")}, note)
         else:
             F.write_picture(path, a, low, high)
+    fits = proof.share(d.off_map, min(16, min(d.off_map.shape) // 8)) if d.off_map is not None else None
+    if fits is not None and fits < .99:                                  # 黒：合った所　白：雑音では説明できない食い違い
+        beside["off"] = out.with_name(f"{out.stem}_合わない所.png")
+        F.write_picture(beside["off"], np.minimum(d.off_map, 2)[..., None], 0., 2.)
     names = [p.path.name + (f"[{j}]" if p.many > 1 else "") for p, j in all_]
-    return {"out": str(out), "beside": {k: str(v) for k, v in beside.items()}, "frames": d.many, "used": d.used, "left": [names[i] for i in d.left], "best": names[d.top], "rough": round(d.rough, 1), "shake": round(d.shake, 2), "reach": round(d.reach, 2), "warp": round(d.warp, 2), "agreed": round(d.agreed, 2), "off": d.off, "size": d.picture.shape[1::-1], "bayer": bayer, "seconds": round(time.monotonic() - began, 1)}
+    return {"out": str(out), "beside": {k: str(v) for k, v in beside.items()}, "frames": d.many, "used": d.used, "left": [names[i] for i in d.left], "best": names[d.top], "rough": round(d.rough, 1), "shake": round(d.shake, 2), "reach": round(d.reach, 2), "warp": round(d.warp, 2), "agreed": round(d.agreed, 2), "fits": fits if fits is None else round(fits, 3), "off": d.off, "size": d.picture.shape[1::-1], "bayer": bayer, "seconds": round(time.monotonic() - began, 1)}
 
 
 def run_cli(a) -> int:
@@ -112,6 +117,8 @@ def run_cli(a) -> int:
     limit = "望遠鏡の限界" if a.fratio else "画素で写せる限界"
     print(f"空気のゆがみ {got['warp']} px　粗さ（口径/r0） {got['rough']}　戻せた細かさ：{limit}の {round(got['reach'] * 100)} %　いちばんよく写ったコマ：{got['best']}")
     print(f"偶数番目と奇数番目のコマを別々に重ねても同じ模様が出た細かさ：{limit}の {round(got['agreed'] * 100)} % まで")
+    if got["fits"] is not None:
+        print(f"もう一度ぼかして、元の重ねと合った所：{got['fits'] * 100:.1f} %" + (f"　合わない所の地図 → {got['beside']['off']}" if "off" in got["beside"] else ""))
     if got["left"]:
         print(f"  使わなかったコマ {len(got['left'])}（同じ物が写っていない）：{'、'.join(got['left'][:5])}{' ほか' if len(got['left']) > 5 else ''}")
     return 0

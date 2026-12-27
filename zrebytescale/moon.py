@@ -16,6 +16,7 @@ import cv2
 import numpy as np
 from scipy import fft as FT
 
+from . import proof
 from .shift import slide
 
 ROUGH = np.float64([1, 1.5, 2, 3, 4, 5, 6, 8, 10])       # 空気の粗さ（口径 / r0）
@@ -83,6 +84,7 @@ class Moon:
     warp: float                          # 場所ごとのゆがみの大きさ（px）
     agreed: float                        # 偶数番目と奇数番目のコマを別に重ねて、一致した細かさ（望遠鏡の限界を 1 として）
     left: list = field(default_factory=list)
+    off_map: np.ndarray | None = None           # (h, w)：もう一度ぼかして、重ねた絵と比べた食い違い。1 を超えた所は、雑音では説明できない
     top: int = 0                         # いちばんはっきり写ったコマの番号
     off: list = field(default_factory=list)     # 赤・青の、緑からのずれ（px）
 
@@ -287,6 +289,20 @@ def _finish(plain, gap, f, u, back, trust, read, lens, dot) -> np.ndarray:
         x = air + more * np.clip(1 - DOUBT * even(noise) / np.maximum(even(more), 1e-12), 0, 1)
         out.append(x if sky is None else np.maximum(x, sky))
     return np.stack(out, 2)
+
+
+def _again(shown, plain, gap, f, u, back, trust, read, lens, dot) -> np.ndarray:
+    """検査：戻した絵を、読んだぼけでもう一度ぼかして、重ねた絵と比べる（場所ごと。いちばん合わない色で）"""
+    e = 32
+    h, w = (n + 2 * e for n in plain.shape[:2])
+    ring = _ring(h, w)
+    keep = np.where(u < 1, trust ** 2, 0)                                # 雑音に埋もれた細かさは、比べない
+    blur = np.float32(np.interp(ring, f, keep * np.interp(u, FINE, IDEAL) ** lens / np.maximum(back, 1e-6)))
+    keep = np.float32(np.interp(ring, f, keep))
+    if read:
+        blur = blur * np.float32((np.sinc(np.fft.fftfreq(h) * read)[:, None] * np.sinc(np.fft.rfftfreq(w) * read)[None]) ** 2)
+    run = lambda a, k: FT.irfft2(FT.rfft2(np.pad(np.float32(a), e, mode="reflect")) * k, (h, w))[e:-e, e:-e]       # noqa: E731
+    return np.max([proof.misfit(run(shown[..., c], blur), run(plain[..., c], keep), run(gap[..., c], keep), 2 * max(dot / 2, 1)) for c in range(plain.shape[2])], 0)
 
 
 def _one_place(a: np.ndarray) -> tuple[np.ndarray, list]:
@@ -499,8 +515,9 @@ def together(load, many: int, bayer: np.ndarray | None = None, scale: int = 1, b
         shown = _finish(plain, gap, f / scale, f / cut, back ** strength, trust, read, lens, scale / cut)
     else:
         shown = plain.copy()
+    off_map = _again(shown, plain, gap, f / scale, f / cut, back ** strength, trust, read, lens if strength > 0 else 0., scale / cut) if strength > 0 else None
     a = load(top)
-    return Moon(shown, plain, a, N, many, rough, shake, reach / cut, float(np.median(warp)), agreed, [int(i) for i in np.setdiff1d(np.arange(many), good)], top, off), dict(plain=plain, gap=gap, u=f / cut, read=float(scale) if raw or scale > 1 else 0., f=f, sf=sf, vary=vary, pair=pair, total=total, noise=noise, count=count, back=back, trust=trust)
+    return Moon(shown, plain, a, N, many, rough, shake, reach / cut, float(np.median(warp)), agreed, [int(i) for i in np.setdiff1d(np.arange(many), good)], off_map, top, off), dict(plain=plain, gap=gap, u=f / cut, read=float(scale) if raw or scale > 1 else 0., f=f, sf=sf, vary=vary, pair=pair, total=total, noise=noise, count=count, back=back, trust=trust)
 
 
 def _alike(a: np.ndarray, b: np.ndarray, scale: int, per: int) -> np.ndarray:
