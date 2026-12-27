@@ -33,6 +33,7 @@ TURNS = 12                 # 1 回の解き直しで、くり返す回数（設�
 DOUBT = 1.01               # 見せていないコマの外れが、いちばん良い物のこの倍までなら、1 つ広いぼけも、本当かもしれないとみなす
 NEAR = 7                   # 見本に近い方から、このコマ数で土台を作る（動く物は、向きが変わると形も変わる）
 TRUST = 2.                 # 土台との食い違いが、雑音のこの倍になった所は、重さを半分にする
+SHARE = .5                 # いちばん支えの厚い所に比べて、この割合に届かない所（背景など）も、同じ
 FEW = 3.                   # 重さを足して、このコマ分に届かない所は、重ねが効いていないとみなす
 MILD = 4.                  # px：これより大まかな明るさと色は、見本のコマに合わせる（日なたから日陰に入る車は、コマごとに明るさが変わる）
 CAREFUL = .85              # 知らせる倍率に掛ける、控えめの分（本物の車で、答えより大きめに出た分）
@@ -314,13 +315,16 @@ def _spans(ways, box, shape):
 
 class Job:
     """1 つの物を、決まった動きで解く"""
-    def __init__(self, frames, ids, ways, box, k, weigh=None):
-        """weigh：コマごと・画素ごとの、当てにする重さ"""
+    def __init__(self, frames, ids, ways, box, k, weigh=None, low=None):
+        """weigh：コマごと・画素ごとの、当てにする重さ。low：コマごとの、大まかな明るさと色の違い（光の強さの上）"""
         self.ids, self.ways, self.k = ids, ways, k
         x, y, w, h = box
         self.corner, self.size = (x - ROOM, y - ROOM), ((h + 2 * ROOM) * k, (w + 2 * ROOM) * k)
         self.spans = _spans(ways, box, frames(ids[0]).shape)
         self.seen = [light(frames(i)[q[:, 1], q[:, 0]]) @ YUV.T for i, q in zip(ids, self.spans)]
+        self.raw = self.seen
+        if low is not None:
+            self.seen = [a + b for a, b in zip(self.seen, low)]
         self.weigh = weigh or [np.ones(len(q), np.float32) for q in self.spans]
         self.every = list(range(len(ids)))
         self.halves = self.every[::2], self.every[1::2]
@@ -427,24 +431,31 @@ def enlarge(frames, at: int, box, scale: int = 4, reach: int = 30, say=None) -> 
         see = np.sinc(fy) * np.sinc(fx) * np.exp(-2 * (np.pi * blur) ** 2 * (fy ** 2 + fx ** 2))
         return seen_as(np.float32(FT.irfft2(FT.rfft2(X, axes=(0, 1)) * see[..., None], size, axes=(0, 1))))
 
-    def judge(J, X, blur):
-        """土台の絵と比べて、コマごと・画素ごとの食い違い（まわりとならした物）"""
-        L, seen = J.lens(J.every, blur)
-        r, n, out = ((seen_as(L.go(X)) - seen_as(seen)) ** 2).sum(1), 0, {}
-        for j, m in zip(L.order, L.long):
-            if m:
-                e = _flat(J.spans[j], r[n:n + m]), _flat(J.spans[j], np.ones(m, np.float32))
-                e = cv2.GaussianBlur(e[0], (0, 0), 1.5) / np.maximum(cv2.GaussianBlur(e[1], (0, 0), 1.5), 1e-6)
-                q = J.spans[j] - J.spans[j].min(0)
-                out[j] = np.sqrt(e[q[:, 1], q[:, 0]])
-            else:
-                out[j] = np.zeros(0, np.float32)
-            n += m
-        return [out[j] for j in J.every]
+    def spread_out(j, J, v, wide):
+        """コマの画素ごとの値を、まわりとならす"""
+        q = J.spans[j] - J.spans[j].min(0)
+        return cv2.GaussianBlur(_flat(J.spans[j], v), (0, 0), wide)[q[:, 1], q[:, 0]]
 
-    def again(ids, ways, weigh, blur, hold, bend):
+    def judge(J, X, blur, low=None):
+        """土台の絵と比べて、コマごとに、画素ごとの食い違い（まわりとならした物）と、光の強さの上の差"""
+        L, _ = J.lens(J.every, blur)
+        said, n, wrong, gap = L.go(X), 0, {}, {}
+        for j, m in zip(L.order, L.long):
+            wrong[j], gap[j] = np.zeros(0, np.float32), np.zeros((0, 3), np.float32)
+            if m:
+                a, b = said[n:n + m], J.raw[j] + (0 if low is None else low[j])
+                e = ((seen_as(a) - seen_as(b)) ** 2).sum(1)
+                wrong[j] = np.sqrt(np.maximum(spread_out(j, J, e, 1.5) / np.maximum(spread_out(j, J, np.ones(m, np.float32), 1.5), 1e-6), 0))
+                gap[j] = a - J.raw[j]
+            n += m
+        return [wrong[j] for j in J.every], [gap[j] for j in J.every]
+
+    def trusted(wrong, noise):
+        return [np.float32(1 / (1 + (e / (TRUST * noise)) ** 4)) for e in wrong]
+
+    def again(ids, ways, weigh, low, blur, hold, bend):
         """直した絵を作り、当てになる所を見分け、その絵で動きを読み直す"""
-        J = Job(frames, ids, ways, box, k, weigh)
+        J = Job(frames, ids, ways, box, k, weigh, low)
         close = sorted(J.every, key=lambda j: abs(ids[j] - at))[:NEAR]
         use = close if weigh is None else J.every
         L, seen = J.lens(use, blur)
@@ -455,29 +466,36 @@ def enlarge(frames, at: int, box, scale: int = 4, reach: int = 30, say=None) -> 
         keep = [j for j, q in enumerate(new) if np.isfinite(q[1]) and q[2] > .3 or ids[j] == at]
         ids, ways = [ids[j] for j in keep], [new[j][0] for j in keep]
         J = Job(frames, ids, ways, box, k)
-        wrong = judge(J, X, blur)
+        wrong, gap = judge(J, X, blur)
         close = sorted(J.every, key=lambda j: abs(ids[j] - at))[:NEAR]
         noise = float(np.quantile(np.concatenate([wrong[j] for j in close]), CALM)) + .3
-        J.weigh = [np.float32(1 / (1 + (e / (TRUST * noise)) ** 4)) if i != at else np.ones(len(e), np.float32) for i, e in zip(ids, wrong)]
+        low = []                                                         # 大まかな明るさと色の違いは、合っている所だけから読む。そろえないと、画素の格子の縞になる
+        for j, t in enumerate(trusted(wrong, noise)):
+            t = t if ids[j] != at else np.ones_like(t)
+            full = spread_out(j, J, t, MILD)[:, None] + .05 if len(t) else 1.
+            low.append(np.stack([spread_out(j, J, gap[j][:, c] * t, MILD) for c in range(3)], 1) / full if len(t) else gap[j])
+        wrong, _ = judge(J, X, blur, low)
+        J.weigh = [t if i != at else np.ones_like(t) for i, t in zip(ids, trusted(wrong, noise))]
         kept = [j for j in J.every if ids[j] == at or len(J.weigh[j]) and J.weigh[j].mean() > .05]
-        ids, ways, weigh = ([v[j] for j in kept] for v in (ids, ways, J.weigh))
-        J = Job(frames, ids, ways, box, k, weigh)
+        ids, ways, weigh, low = ([v[j] for j in kept] for v in (ids, ways, J.weigh, low))
+        J = Job(frames, ids, ways, box, k, weigh, low)
         L, _ = J.lens(J.every, blur)
         much = onto(L, L.weigh[:, 0]) * len(ids)                         # 何コマ分が、そこを支えているか
-        sure = np.float32(np.clip((much - FEW / 2) / (FEW / 2), 0, 1)) * inside
-        return ids, ways, weigh, sure, noise, J
-    weigh = None
+        few = max(FEW, SHARE * float(np.quantile(much[inside > 0], .9)))
+        sure = np.float32(np.clip((much - few / 2) / (few / 2), 0, 1)) * inside
+        return ids, ways, weigh, low, sure, noise, J
+    weigh = low = None
     for _ in range(2):
-        ids, ways, weigh, sure, noise, J = again(ids, ways, weigh, .6, .03, False)
+        ids, ways, weigh, low, sure, noise, J = again(ids, ways, weigh, low, .6, .03, False)
     if len(ids) < 4:
         raise CameraError("同じ物を写したコマが 4 コマありません")
     table = J.predict(sure, noise, start, BLURS[:4], HOLDS[1:])
     blur, hold = min(table, key=table.get)
-    straight = again(ids, ways, weigh, blur, hold, False)
-    curved = again(ids, ways, weigh, blur, hold, True)
+    straight = again(ids, ways, weigh, low, blur, hold, False)
+    curved = again(ids, ways, weigh, low, blur, hold, True)
     tables = [q[-1].predict(sure, straight[-2], start, BLURS, HOLDS) for q in (straight, curved)]
     curve = min(tables[1].values()) < BEND * min(tables[0].values())
-    ids, ways, weigh, sure, noise, J = curved if curve else straight
+    ids, ways, weigh, low, sure, noise, J = curved if curve else straight
     spread = _places(ways, box, [float(v.mean()) if len(v) else 0. for v in weigh])
     table = {q: v for q, v in tables[int(curve)].items() if spread >= STILL or q[1] >= GENTLE}
     blur, hold = min(table, key=table.get)
@@ -504,19 +522,21 @@ def enlarge(frames, at: int, box, scale: int = 4, reach: int = 30, say=None) -> 
     # 検査：直した絵をもう一度ぼかして、元のコマと比べる
     some = np.maximum(onto(L, L.weigh[:, 0]), 1e-3)
     pairs = [[onto(L, v[:, c] * L.weigh[:, 0]) / some for v in (seen_as(L.go(X)), seen_as(seen))] for c in range(3)]
-    off_map = np.max([proof.misfit(*q, noise / np.sqrt(max(spread, 1)), k, .02) for q in pairs], 0) * (sure > .5)
+    span = float(np.ptp(np.percentile(pairs[0][1], (1, 99))))
+    off_map = np.max([proof.misfit(*q, noise / np.sqrt(max(spread, 1)), k, .02, span) for q in pairs], 0) * (sure > .5)
     # 見本のコマそのものとも比べる：動いて形が変わった物は、平均とは合っても、見本とは合わない
     me = J.ids.index(at)
-    one, seen = J.lens([me], blur)
+    one, _ = J.lens([me], blur)
+    seen = J.raw[me]
     grid = [np.float32(v) for v in np.meshgrid(*((np.arange(n) + .5) / k - .5 + c - lo for n, c, lo in zip(size[::-1], corner, J.spans[me].min(0))))]
     pairs = [[cv2.remap(_flat(J.spans[me], v[:, c]), *grid, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) for v in (seen_as(one.go(X)), seen_as(seen))] for c in range(3)]
-    same = np.max([proof.misfit(*q, noise, 1.2 * k) for q in pairs], 0)
+    same = np.max([proof.misfit(*q, noise, 1.2 * k, span=span) for q in pairs], 0)
     slow = np.dstack([cv2.GaussianBlur(b - a, (0, 0), MILD * k) for a, b in pairs])
     hiss = noise / (2 * np.sqrt(np.pi) * MILD)                           # ならした後に残る、見本のコマの雑音
     slow = slow * (slow ** 2 / (slow ** 2 + (2 * hiss) ** 2))
     sure = sure * np.float32(np.clip(3 - 2 * cv2.dilate(same, np.ones((2 * k + 1, 2 * k + 1), np.uint8)), 0, 1))
     if scale != k:
-        J = Job(frames, ids, ways, box, scale, weigh)
+        J = Job(frames, ids, ways, box, scale, weigh, low)
         start = light(plain(scale)) @ YUV.T
         X = J.colour(*J.lens(J.every, blur), hold, start)
         sure, off_map, slow = (cv2.resize(v, start.shape[1::-1], interpolation=cv2.INTER_LINEAR) for v in (sure, off_map, slow))

@@ -12,13 +12,15 @@ SURE = 3.          # 食い違いが、雑音のこの倍を超えたら「合�
 FAINT = .01        # 絵の明暗の幅に対して、これより小さい食い違いは数えない
 
 
-def misfit(said: np.ndarray, got: np.ndarray, noise, wide: float = 2., faint: float = FAINT) -> np.ndarray:
+def misfit(said: np.ndarray, got: np.ndarray, noise, wide: float = 2., faint: float = FAINT, span: float | None = None) -> np.ndarray:
     """場所ごとの食い違い（1 を超えたら、雑音では説明できない）。said：直した絵をぼかし直した物。got：写っていた物（どちらも (h, w)）。
     noise：got の雑音の強さ（数か、雑音の見本の絵）。wide：比べる広さ（px）"""
     even = lambda a: cv2.GaussianBlur(np.float32(a) ** 2, (0, 0), wide)                # noqa: E731
     floor = even(noise) if isinstance(noise, np.ndarray) else np.float32(noise) ** 2
-    low, high = np.percentile(got, (1, 99))
-    return np.sqrt(even(said - got) / (SURE ** 2 * floor + (faint * max(high - low, 1e-9)) ** 2))
+    if span is None:                                                     # 絵の明るさの幅（色味を比べる時は、明るさの幅を渡す）
+        low, high = np.percentile(got, (1, 99))
+        span = float(high - low)
+    return np.sqrt(even(said - got) / (SURE ** 2 * floor + (faint * max(span, 1e-9)) ** 2))
 
 
 def share(off: np.ndarray, edge: int = 0) -> float:

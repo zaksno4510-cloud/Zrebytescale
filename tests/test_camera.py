@@ -80,6 +80,57 @@ def test_what_changed_its_shape_stays_as_in_the_chosen_frame():
     assert (m.sure > .5).mean() > .4
 
 
+def plain_car(shade):
+    """灰色の道を走る、明るさが道と同じ赤い車。shade：コマの番号 → 明るさの倍率"""
+    road, red = 110., np.float32([110 + 90 / .299 * .3, 0, 0])
+    red[1] = red[2] = (110 - .299 * red[0]) / .701
+    rng, out = np.random.default_rng(0), []
+    grain = cv2.GaussianBlur(np.float32(rng.normal(0, 60, (100 * 4, 160 * 4))), (0, 0), 6)
+    for i in range(17):
+        a = np.dstack([road + grain] * 3).astype(np.float32)
+        x, y = int(60 * 4 + (i - 8) * 5), int(36 * 4 + (i - 8) * 2)
+        a[y:y + 100, x:x + 140] = red * shade(i)
+        a[y + 30:y + 50, x + 20:x + 120] = 60 * shade(i)
+        a = cv2.resize(cv2.GaussianBlur(a, (0, 0), 2.4), (160, 100), interpolation=cv2.INTER_AREA)
+        out.append(np.uint8(np.clip(np.rint(a + rng.normal(0, 2, a.shape)), 0, 255)))
+    return np.stack(out), (55, 31, 45, 35), red
+
+
+def test_a_red_car_as_bright_as_the_road_does_not_turn_into_road():
+    f, box, red = plain_car(lambda i: 1.)
+    m = C.enlarge(getter(f), 8, box, K)
+    assert np.abs(m.picture[20 * K:27 * K, 10 * K:34 * K].mean((0, 1)) - red).max() < 12
+    x, y = m.ways[-1](60 + 5 / 4 * (m.used[-1] - 8), 36 + 2 / 4 * (m.used[-1] - 8))
+    assert len(m.used) >= 15 and abs(x - 60) < .3 and abs(y - 36) < .3    # 道ではなく、車を追っている
+
+
+def test_a_car_going_into_the_shade_keeps_the_brightness_of_the_chosen_frame():
+    f, box, red = plain_car(lambda i: 1.12 - .015 * i)
+    m = C.enlarge(getter(f), 8, box, K)
+    inside = np.s_[20 * K:27 * K, 10 * K:34 * K]
+    assert np.abs(m.picture[inside].mean((0, 1)) - m.single[inside].mean((0, 1))).max() < 2
+
+
+def test_blurring_again_finds_a_planted_dot(monkeypatch):
+    s, was = film(), C.Job.colour
+    x, y = np.array(s.box[2:]) * K // 2 + C.ROOM * K
+
+    def fake(self, L, seen, hold, start, which=None):
+        out = was(self, L, seen, hold, start, which)
+        if which is None:                                                # 仕上げの絵にだけ、写っていない点を足す
+            v, u = np.mgrid[:out.shape[0], :out.shape[1]]
+            out = out + np.float32(120 * np.exp(-((u - x) ** 2 + (v - y) ** 2) / (2 * (1.2 * K) ** 2)))[..., None] * np.float32([1, 0, 0])
+        return out
+    clean = done()
+    assert C.proof.share(clean.off_map) > .97
+    monkeypatch.setattr(C.Job, "colour", fake)
+    m = C.enlarge(getter(s.frames), s.at, s.box, K)
+    b, a = np.array(s.box[2:])[::-1] * K // 2
+    w = np.s_[b - 2:b + 3, a - 2:a + 3]
+    assert m.off_map[w].max() > 1 and m.sure[b, a] < .1                  # 見つけて、1 コマに戻す
+    assert np.abs((m.picture - clean.picture)[w].mean()) < 4
+
+
 def test_back_is_the_exact_turn_of_go():
     r = np.random.default_rng(0)
     ways = [C.Way(np.float64([[1, .02, .3], [-.02, 1, .6]])), C.Way(np.float64([[1.2, 0, -3.3], [0, 1.2, -2.1]]), np.float64([[.2, 0, .1], [0, .3, 0]]), (12, 9), 12.)]

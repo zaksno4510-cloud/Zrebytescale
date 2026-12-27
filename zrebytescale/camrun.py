@@ -105,6 +105,8 @@ def tell(q: dict, scale: int) -> list[str]:
     out = [f"{q['out']}　枠 {x},{y},{w},{h}　{q['used']} コマから　レンズのぼけ {q['blur']} px　雑音 {q['noise']}"]
     if q["still"]:
         out.append("  この物はほとんど動いていないので、画素より細かい所は増えません（雑音とぼけだけ直しました）")
+    elif q["worth"] <= 1.1:
+        out.append(f"  写っている細かさは、コマの画素のおよそ {q['worth']:.1f} 倍まで。新しい細かさは増えていません（雑音・ぼけ・圧縮の荒れを直しました）")
     else:
         out.append(f"  写っている細かさは、コマの画素のおよそ {q['worth']:.1f} 倍まで。{scale} 倍に広げても、それより細かい物は見えません")
     if q["solid"] < .97:
