@@ -1455,7 +1455,7 @@ def stack(load, many: int, k: int = 2, at: int | None = None, fwhm: float | None
                 seen[i] = read(clean(i), (*s.shape[:1], tail, *s.shape[2:]), tail)
     _share(seen)
     if max(len(s.stars) for s in seen) < 3:
-        raise SkyError("星が 3 つ以上見つかりません（月や惑星は、まだこの命令では扱えません）")
+        raise SkyError("星が 3 つ以上見つかりません（月や惑星の動画には、moon を使ってください）")
     chosen = at is not None
     if at is None:                                                       # 基準：点がいちばんよく見える写真
         usual = float(np.median([s.shape[0] for s in seen if len(s.stars)]))

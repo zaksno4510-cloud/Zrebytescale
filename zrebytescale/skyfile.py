@@ -13,6 +13,7 @@ import numpy as np
 
 FITS = (".fits", ".fit", ".fts")
 OTHER = (".tif", ".tiff", ".png", ".ser")
+FILM = (".avi", ".mov", ".mp4", ".mkv")            # 月・惑星の動画だけで使う
 TYPES = {8: ">u1", 16: ">i2", 32: ">i4", 64: ">i8", -32: ">f4", -64: ">f8"}
 BLOCK = 2880
 BAYER = ("RGGB", "BGGR", "GRBG", "GBRG")          # 1 画素に 1 色だけ写るカラーカメラの、左上 2×2 画素の色（左上・右上・左下・右下）
@@ -150,9 +151,43 @@ def _other(path: Path) -> Photos:
     return Photos(path, 1, a.shape, lambda i: np.ascontiguousarray(a))
 
 
-def opened(path) -> Photos:
+def _film(path: Path) -> Photos:
+    """ふつうの動画（8 ビット）。前から順に読むと速い"""
+    def start():
+        f = cv2.VideoCapture(str(path))
+        if not f.isOpened():
+            raise SkyFileError(f"{path.name}：動画を開けません")
+        return f
+    film = start()
+    done, a = film.read()
+    if not done:
+        raise SkyFileError(f"{path.name}：動画にコマがありません")
+    many, grey = max(int(film.get(cv2.CAP_PROP_FRAME_COUNT)), 1), bool((a[..., 0] == a[..., 1]).all() and (a[..., 0] == a[..., 2]).all())
+    state = {"film": film, "next": 1, "last": a}
+
+    def one(i: int) -> np.ndarray:
+        if i < state["next"] - 1:                                        # 戻る時は、最初から（途中へ飛ぶと、コマがずれる動画がある）
+            state["film"].release()
+            state.update(film=start(), next=0, last=None)
+        while state["next"] <= i:
+            if state["next"] == i:
+                done, b = state["film"].read()
+            else:
+                done, b = state["film"].grab(), None
+            if not done:
+                raise SkyFileError(f"{path.name}：{state['next']} コマ目から先が読めません")
+            state["next"] += 1
+            state["last"] = b
+        b = np.float32(state["last"])
+        return b[..., :1].copy() if grey else b[..., ::-1].copy()
+    return Photos(path, many, (*a.shape[:2], 1 if grey else 3), one)
+
+
+def opened(path, film: bool = False) -> Photos:
     path = Path(path)
     suffix = path.suffix.lower()
+    if film and suffix in FILM:
+        return _film(path)
     if not is_sky(path):
         raise SkyFileError(f"{path.name}：読めるのは {'・'.join(s[1:] for s in FITS + OTHER)} です")
     try:

@@ -3,7 +3,8 @@ python -m zrebytescale crop   <絵> --box 左,上,幅,高さ -o <出力の絵>
 python -m zrebytescale letter <絵> -o <出力の絵> --box 左,上,幅,高さ --text 正しい字
 python -m zrebytescale sample <絵> -o <出力の絵> --with 形の見本.png --box 左,上,幅,高さ
 python -m zrebytescale stack  <連番のフォルダ か 絵 …> -o <出力の絵 か フォルダ（--all）>
-python -m zrebytescale sky    <望遠鏡の写真のフォルダ か 写真 …> -o <出力.fits>"""
+python -m zrebytescale sky    <望遠鏡の写真のフォルダ か 写真 …> -o <出力.fits>
+python -m zrebytescale moon   <月・惑星の動画（SER・AVI・FITS） か 連番のフォルダ> -o <出力.fits>"""
 from __future__ import annotations
 
 import argparse
@@ -43,5 +44,9 @@ def main(argv=None) -> int:
     q = sub.add_parser("sky", help="望遠鏡の写真を何枚も重ねて、暗い星と細かさを取り戻す（FITS など。何も描き足さない）")
     skyrun.arguments(q)
     q.set_defaults(run=skyrun.run_cli)
+    from . import moonrun
+    q = sub.add_parser("moon", help="月・惑星・太陽の動画を重ねて、空気のゆらぎで消えた細かさを取り戻す（何も描き足さない）")
+    moonrun.arguments(q)
+    q.set_defaults(run=moonrun.run_cli)
     a = p.parse_args(argv)
     return a.run(a)
