@@ -24,17 +24,25 @@ Zrebytescale is a non-generative image restoration and super-resolution tool wri
 | Combine hand-held photos into one finer photo | `stack` | several photos | no, with `--no-draw` |
 | Stack deep-sky photos: stars, nebulae, mosaics | `sky` | FITS, 16-bit TIFF/PNG, SER, raw Bayer | **no** |
 | Stack videos of the Moon, planets and the Sun | `moon` | SER, AVI, FITS, picture folder | **no** |
-| Restore a moving object in coarse video | `camera` | video | **no** (plus a separate, labelled viewing copy) |
+| Restore a moving object in coarse video | `camera` | video | **no** (plus a separate viewing copy with redrawn outlines, labelled as such) |
 
 "Non-generative" means that no detail is invented by a trained model. The drawing modes do make lines crisper than in the original on purpose; the measurement modes do not. See [ALGORITHMS.md](https://github.com/zaksno4510-cloud/Zrebytescale/blob/main/ALGORITHMS.md) for the difference.
 
 ## How good is it?
 
-@@RESULTS@@
+Compared with other open-source, non-AI tools on synthetic pictures whose answer is known. The other tools were given their best setting for every picture; Zrebytescale ran with its defaults.
+
+| Test | Best other tool measured | Zrebytescale |
+|---|---|---|
+| Blurred drawings, signs and text, 2x (edge PSNR, blur 0.6 px) | 19.3 dB (sharpening) | **22.5 dB** (`kirei`) |
+| 8 hand-held photos into one, 2x (edge PSNR) | 23.7 dB (drizzle + deconvolution) | **29.2 dB** (`stack`) |
+| 16 photos of a night sky, 132 stars | 77 found, 2.5 false (drizzle + sep) | **86 found, 0 false** (`sky`) |
+
+It is not better everywhere: it does **not** repair camera shake, `auto` does not remove blur, and on JPEG-damaged leaves and cloth a well-tuned deconvolution is slightly closer.
 
 All conditions, the losses as well as the wins, and how to repeat the measurements: [BENCHMARKS.md](https://github.com/zaksno4510-cloud/Zrebytescale/blob/main/BENCHMARKS.md).
 
-**What it cannot do:** bring back detail that no photo contains, or make unreadable licence plates and faces readable. It has not been compared with neural upscalers. See [LIMITATIONS.md](https://github.com/zaksno4510-cloud/Zrebytescale/blob/main/LIMITATIONS.md).
+**What it cannot do:** bring back detail that no photo contains, repair camera shake, or make unreadable licence plates and faces readable. It has not been compared with neural upscalers. See [LIMITATIONS.md](https://github.com/zaksno4510-cloud/Zrebytescale/blob/main/LIMITATIONS.md).
 
 ## Install
 
@@ -105,7 +113,7 @@ All options are described in [README.ja.md](https://github.com/zaksno4510-cloud/
 
 **Can several photos be combined into one of higher resolution in Python?** Yes: `stack` for ordinary photos, `sky` for stars, `moon` for planets.
 
-**Will it invent detail in scientific pictures?** `sky`, `moon`, `camera` and `stack --no-draw` add nothing that the photos do not determine, and report how far the result can be trusted. The drawing modes are not meant for measurement.
+**Will it invent detail in scientific pictures?** `sky`, `moon`, `camera` and `stack --no-draw` add nothing that the photos do not determine, and report roughly how far the result can be trusted. The drawing modes are not meant for measurement.
 
 **Can I use it commercially?** Yes, under Apache-2.0. Pictures you make remain yours.
 
@@ -116,6 +124,10 @@ All options are described in [README.ja.md](https://github.com/zaksno4510-cloud/
 - [LIMITATIONS.md](https://github.com/zaksno4510-cloud/Zrebytescale/blob/main/LIMITATIONS.md) — what it cannot do, and when to use something else
 - [CITATION.cff](https://github.com/zaksno4510-cloud/Zrebytescale/blob/main/CITATION.cff) — how to cite
 - [README.ja.md](https://github.com/zaksno4510-cloud/Zrebytescale/blob/main/README.ja.md) — full manual in Japanese（日本語の説明書）
+
+## Disclaimer
+
+The software is provided as is, without warranty (Apache-2.0, sections 7 and 8). Results are computed estimates and can contain errors; compare them with the original when it matters. Do not base medical, forensic or safety decisions on them alone. Please make sure that you have the right to use the pictures you process.
 
 ## License
 

@@ -7,11 +7,12 @@ What Zrebytescale cannot do, and when another tool is the better choice. The ful
 - **Detail that no input contains.** From a single picture, leaves, fabric texture, eyelashes or text that blur or shrinking has removed do not come back. Edges get crisp; missing detail stays missing.
 - **Unreadable licence plates and faces.** `camera` does not make them readable. Characters about 5 px high stay unreadable, and restored characters can be misread.
 - **Clipped highlights.** Pure white areas have no texture left.
+- **Camera shake and other one-directional blur.** Blur is read as a bell curve, equal in all directions. In a test with camera shake, `kirei` was on average no better than plain enlargement; see [BENCHMARKS.md](BENCHMARKS.md#blurs-that-are-not-a-bell-curve-a-known-weakness).
 - **More detail from frames that do not move.** Identical frames, or shifts of exactly one whole pixel, reduce noise only.
 
-**`camera` results are for reference only and must not be used as evidence or for identification.** The interface and the description stored in the files say so.
+**`camera` results are for reference only and must not be used as evidence or for identification.** The interface says so, and so does the description stored in the files (except BMP, which cannot hold one).
 
-**Do not use pictures from a drawing mode for measurement either** (`kirei`, `kukkiri`, `letter`, `sample`, `film`, `stack` without `--no-draw`, `--from`, or the "easy to view" picture of `camera`).
+**Do not use pictures from a drawing mode for measurement either** (`kirei`, `kukkiri`, `letter`, `sample`, `film`, `stack` without `--no-draw`, `--from`, or the `_描き直し_見やすい版` (redrawn, for viewing) picture of `camera`).
 
 ## "Non-generative" does not mean "changes nothing"
 
@@ -19,7 +20,7 @@ There is no generative AI and no learned model. The drawing modes still change t
 
 - `kirei` and `kukkiri` make lines thinner and darker than the original. Fine cloth patterns or distant leaves may turn into a tidier, different shape.
 - `sample` and `letter` draw what you supplied. With `sample`, the fine detail is that of your sample, not of the photographed object, and the output file says so in its description.
-- Use `auto` if the result must stay close to the input.
+- Use `auto` if the result must stay close to the input. `auto` does not remove blur that is already there.
 
 ## By mode
 
