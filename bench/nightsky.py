@@ -192,7 +192,8 @@ def judge(got, s: Sky) -> dict:
 
 
 def measure(many: int) -> None:
-    from zrebytescale.sky import read, stack
+    from zrebytescale.sky import stack
+    from zrebytescale.skyread import read
     rows = {}
     for seed in range(3):
         s = sky(192, seed=seed + 40, wide=False)

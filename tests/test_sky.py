@@ -13,11 +13,14 @@ from scipy.spatial import cKDTree
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "bench"))
 import nightsky as N  # noqa: E402
 
-from zrebytescale import sky as K  # noqa: E402
 from zrebytescale import skyfile as F  # noqa: E402
+from zrebytescale import skymatch as KM  # noqa: E402
+from zrebytescale import skyread as KR  # noqa: E402
 from zrebytescale import skyrun as R  # noqa: E402
 from zrebytescale.cli import main  # noqa: E402
-from zrebytescale.sky import SkyError, _soft, read, stack  # noqa: E402
+from zrebytescale.sky import stack  # noqa: E402
+from zrebytescale.skylist import _soft  # noqa: E402
+from zrebytescale.skyread import SkyError, read  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -278,7 +281,7 @@ def test_the_base_photo_is_near_the_middle():
 
 
 def test_a_bent_lens_is_followed():
-    from zrebytescale.sky import _bend, _cubic
+    from zrebytescale.skymatch import _bend, _cubic
     r = np.random.default_rng(5)
     p = r.uniform(0, 1000, (150, 2))
     q = 2 * (p - 499.5) / 1000
@@ -333,7 +336,7 @@ def test_each_colour_has_its_own_ceiling(tmp_path):
 
 def test_only_shallow_dents_beside_bright_stars_are_filled():
     """引きすぎのへこみは、まわりの空まで戻す。ほんとうに暗い所（深い所・星から離れた所）と、傾いた明るさは、そのまま"""
-    from zrebytescale.sky import _lift
+    from zrebytescale.skysolve import _lift
     y, x = np.mgrid[:120, :120]
     sky = np.float32(100 + .5 * x)                                       # 傾いた明るさ（星雲）
     star = np.float64([[60, 60, 1e5]])
@@ -353,7 +356,7 @@ def test_only_shallow_dents_beside_bright_stars_are_filled():
 def coarse(drift, uneven, seed=0, many=24):
     """写真ごとの粗い空の地図：同じ淡い星雲＋写真ごとの傾き＋カメラのむら（いつも同じ場所）"""
     r, size = np.random.default_rng(seed), (960, 540)
-    p, _ = K._grid(np.zeros((20, 11)), size)
+    p, _ = KM._grid(np.zeros((20, 11)), size)
     mid = (np.float64(size[::-1]) - 1) / 2
     cloud = lambda q: sum(a * np.exp(-((q - c) ** 2).sum(1) / 2 / w ** 2) for a, c, w in ((6, (200, 300), 70), (4, (380, 640), 110), (-3, (260, 480), 40)))      # noqa: E731
     u = (p - mid) / max(size)
@@ -362,14 +365,14 @@ def coarse(drift, uneven, seed=0, many=24):
     for i, way in enumerate(np.cumsum(r.normal(0, .2, (many, 2)), 0)):
         M = np.column_stack([np.eye(2), np.zeros(2) if i == 0 else r.uniform(-drift, drift, 2)])
         v = .9 * (70 + cloud(p - M[:, 2])) + r.normal(0, 4) + u @ way + camera + r.normal(0, .4, len(p))
-        seen.append(K.Seen(np.float32(v.reshape(20, 11)), 20., np.zeros((0, 4)), (2., 3., 1., 0.), move=M, clear=.9 if i else 1.))
+        seen.append(KR.Seen(np.float32(v.reshape(20, 11)), 20., np.zeros((0, 4)), (2., 3., 1., 0.), move=M, clear=.9 if i else 1.))
     seen[0].mesh = seen[0].mesh / .9
     return seen, size, cloud(p).reshape(20, 11), p
 
 
 def evened(seen, size, true, p):
     """空の明るさの差を引いて、平均した粗い空"""
-    K.level(seen, 0, size)
+    KM.level(seen, 0, size)
     top, count = np.zeros(true.shape), np.zeros(true.shape)
     for s in seen:
         even = s.mesh - (0 if s.flat is None else s.flat)

@@ -3,8 +3,6 @@
 書き直してからベクターに」): a drawing's lines kept as curves beside the drawing, which stays as it is
 (the drawing = the look's master, the curves = the shape's master, the bones and books = the motion's master).
 
-    python -m anime vec-lines <絵> -o <線.vec.json> [--parts 部位の地図.png] [--sheet 比べ.png] [--svg 線.svg]
-
 In this order (the user's 12-13 order: take the lines out, fill the faded breaks, draw them clean, then curves):
   1. take out  the ink share of each pixel (layered.take_apart: lines told from fills and shading); a line is where
                the share is over LEAST and reaches SURE somewhere (a faint smudge is not a line)
@@ -25,9 +23,9 @@ In this order (the user's 12-13 order: take the lines out, fill the faded breaks
                where the drawing's was a graded tone, so the area, not the sum of shares, 12-13). Filled places are left out of these. CRITERIA says
                what passes (decided before the trials, 12-13).
 
-The record (<name>.vec.json): every stroke's points (px of the drawing), width at each point, closed or not, ink
+What is kept: every stroke's points (px of the drawing), width at each point, closed or not, ink
 colour, the part it lies on (given a part map), and the places filled. No learned model, nothing downloaded:
-numpy, scipy and OpenCV (Apache 2.0). The SVG written is a plain W3C SVG 1.1 file (an open standard).
+numpy, scipy and OpenCV (Apache 2.0).
 """
 from __future__ import annotations
 

@@ -6,14 +6,15 @@ VERSION は、前にできている絵を作り直すかどうかを決める番
 import ast
 import hashlib
 import io
+import re
 import tokenize
 from pathlib import Path
 
 import zrebytescale
 from zrebytescale.draw.enlargefolder import VERSION
 
-KNOWN = (11, "de34f4c104edd52a")
-OTHERS = {"__init__.py", "__main__.py", "camera.py", "camrun.py", "cli.py", "crop.py", "moon.py", "moonrun.py", "proof.py", "retype.py", "sample.py", "seeing.py", "sky.py", "skyfile.py", "skyrun.py", "ui.py"}          # folder・stack の絵には関わらない
+KNOWN = (12, "19442545d2176eb6")
+OTHERS = {"__init__.py", "__main__.py", "camera.py", "camrun.py", "cli.py", "crop.py", "moon.py", "moonrun.py", "proof.py", "retype.py", "sample.py", "seeing.py", "sky.py", "skyfile.py", "skylist.py", "skymatch.py", "skyread.py", "skyrun.py", "skysolve.py", "ui.py"}          # folder・stack の絵には関わらない
 
 
 def bare(text: str) -> str:
@@ -41,3 +42,25 @@ def test_version_goes_up_when_the_drawing_changes():
     files = sorted(f for f in [*root.glob("*.py"), *(root / "draw").glob("*.py")] if f.name not in OTHERS)
     now = hashlib.sha256("\n".join(f.name + "\n" + bare(f.read_text(encoding="utf-8")) for f in files).encode()).hexdigest()[:16]
     assert (VERSION, now) == KNOWN, "描き方のコードが変わっています（この試験の初めの説明を読んでください）"
+
+
+def test_descriptions_name_only_what_is_here():
+    """説明の文と注釈に、このソフトに無いファイル・関数・指定が残っていないか"""
+    root = Path(zrebytescale.__file__).parent
+    files, have = sorted(root.rglob("*.py")), {}
+    for f in files:
+        for n in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
+            if isinstance(n, (ast.FunctionDef, ast.ClassDef)):
+                have.setdefault(f.stem, set()).add(n.name)
+            elif isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
+                have.setdefault(f.stem, set()).add(n.id)
+    options = set(re.findall(r'"(--[a-z0-9-]+)"', " ".join(f.read_text(encoding="utf-8") for f in files)))
+    for f in files:
+        text = f.read_text(encoding="utf-8")
+        said = [t.string for t in tokenize.generate_tokens(io.StringIO(text).readline) if t.type == tokenize.COMMENT and not t.string.startswith("# 元：")]
+        said += [ast.get_docstring(n) or "" for n in ast.walk(ast.parse(text)) if isinstance(n, (ast.Module, ast.FunctionDef, ast.ClassDef))]
+        for t in said:
+            gone = [m for m in re.findall(r"\b([a-z_]+)\.py\b", t) if m not in have and not (root / f"{m}.py").exists()]
+            gone += [f"{a}.{b}" for a, b in re.findall(r"\b([a-z_]+)\.([a-z_][A-Za-z_]+)\b", t) if a in have and b not in have[a] | {"py", "png", "json", "html"}]
+            gone += [o for o in re.findall(r"(?<![\w-])(--[a-z][a-z0-9-]+)", t) if o not in options]
+            assert not gone, (f.name, gone)

@@ -1,5 +1,4 @@
 import unittest
-from pathlib import Path
 
 import cv2
 import numpy as np
@@ -8,7 +7,6 @@ from zrebytescale.draw import colourratio as CR
 from zrebytescale.draw import palette as PA
 
 SKIN, WHITE, BLUE, RED, INK = (252, 218, 190), (244, 243, 246), (70, 92, 124), (200, 60, 60), (30, 28, 32)
-SAMPLE = Path(__file__).resolve().parents[1] / "作画見本_ナツ" / "materials" / "characters" / "natsu"
 
 
 def _pal():
@@ -33,12 +31,6 @@ def _figure():
 
 def _big(img, scale, how=cv2.INTER_NEAREST):
     return cv2.resize(img, None, fx=scale, fy=scale, interpolation=how)
-
-
-def _natsu_part():
-    from zrebytescale.draw.kit import load_character
-    base = np.clip(np.asarray(load_character(SAMPLE).base), 0, 255).astype(np.uint8)
-    return np.ascontiguousarray(base[300:900, 330:700])
 
 
 def _far(x, y, least=40):

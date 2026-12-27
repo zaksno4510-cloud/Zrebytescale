@@ -8,17 +8,16 @@ colours (線と面で分ける拡大, 2026-12-07, ユーザー「線と面で分
   2. fills    the colour with the lines taken out, enlarged by the layers (smooth, its hard borders drawn
               sharp). Then the gradations
               (gradation.py): places holding only the original's 8-bit steps are drawn again by their rate of
-              change, places the fills made up are brought back; --no-gradation leaves the fills as made
+              change, places the fills made up are brought back
   3. joined   fills × (1 − ink) + ink colour × ink; the outline from layers. Before joining, the thin lines
               (under 2 px of the original) are read as lines (centre, width, ink, joined breaks) and drawn
-              again where the layers' cut left them broken, faded or narrow (thinline, 12-07 細線保護);
-              --no-thin leaves them as the layers drew them. Reported: how many were drawn again and the
+              again where the layers' cut left them broken, faded or narrow (thinline, 12-07 細線保護). Reported: how many were drawn again and the
               check of the thin lines before and after (width ratio, broken share, the 9-anchor net's rays).
               Then the hard borders of the fills (border.py, 12-08 境目の描き直し): drawn again where the
               original's smooth enlargement crosses the middle of the two colours, kept only where that is
               closer to the original — a frame along a dark area no longer breaks where the fill hands over to
-              the line; --no-border leaves them. The soft borders (a change of 2.5 px or less, not a gradation)
-              are made crisp too (12-08); --no-soft-borders leaves them. Reported: the breaks before and after
+              the line. The soft borders (a change of 2.5 px or less, not a gradation)
+              are made crisp too (12-08). Reported: the breaks before and after
   4. checked  colour-ratio compare against the original in its own colours (lost, moved, split colours and
               the differing places); with differences, colour-ratio repair puts back only those places from
               the plain ways (lanczos / layers / drawn), the rest left as it is. Before and after are reported.

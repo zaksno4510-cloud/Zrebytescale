@@ -1,33 +1,12 @@
 # 元：長編制作デスク v2.14 anime/enlarge_set.py（Apache-2.0、同じ作者）。要る所だけを写した。
-"""A cut drawn at a higher resolution from materials enlarged once (no frame-by-frame upscaling: the lines and
-parts of a picture are found once, so nothing flickers).
+"""1 枚の絵を、方式の名前（METHODS）で拡大する。`folder` と `auto` の中で使う。
 
-    python -m anime enlarge-cut cuts/x.json --scale 2 -o out/x2
+picture        方式の名前に合わせて描く。知らない名前は止める
+reading        絵の読み取り（どこが線で、どこが面か）。同じ絵は、二度読まずに使い回す
+over・shrink   大きめに描いてから縮める、その倍率と縮め方
+split_picture  線と面に分けて描く
 
-makes out/x2/materials/ (the characters and the location the cut uses, enlarged) and out/x2/x.json (the cut
-with everything measured in pixels made `scale` times larger and pointing at the enlarged materials). Its
-frames show the same as the original's, `scale` times as many pixels each way.
-
-- Pictures (base.png, the face variants, poses, the parts of a layered rig, bg.png, fg.png, parallax layers)
-  are enlarged by drawing them again (anime.drawing, no AI; "lanczos" also works). A face variant takes the
-  enlarged base wherever it is the same as base.png, so only the change is new (the kit finds the change
-  by comparing them).
-- Guide layers keep what they are: parts.png, pair.png and shade_fix.png (painted labels) are enlarged
-  pixel by pixel (no new colours at their edges); rough.png, pattern.png, depth.png and the scenery masks
-  smoothly.
-- rig.json: the bones' ends and thicknesses, the size, the drawn height, the mesh step (so the mesh has as
-  many points as before), the eyes, the shape pins and the painted weights.
-- The cut: resolution, camera centres and shake, positions, crowd areas, effect and spark points, a prop's
-  floor, speed and fall, a walk's end point, sway and bends. Zoom, scale and all shares stay as they are.
-- Motions, sounds and voices are copied (they are in shares and seconds).
-- The in-betweens mended with tween-fix (工程の順を選ぶ, 2026-12-08, 全体の順番 18): `tweens="carry"` (the default
-  since 12-16, R04: what a person mended went missing without a word) takes the plan along with its pictures drawn
-  again at the new size the same way as the kit (an approved picture stays approved: its new picture's sha is
-  written, and "carried" says from what); `tweens="again"` leaves the plan behind, so the enlarged cut draws its
-  in-betweens anew from the enlarged keys (mend the keys, enlarge, then tween-fix propose on the enlarged cut).
-- Enlarged again (12-16, Z17): a picture that was itself enlarged here is drawn from its first drawing at the whole
-  scale, not from its enlarged picture (first; enlarged.json's "files"). One drawn over since, or whose first
-  drawing is gone or changed, is enlarged as it is now."""
+元のファイルから写したのは、これらと、その下請けだけ。"""
 from __future__ import annotations
 
 import os
@@ -40,7 +19,7 @@ import numpy as np
 
 CACHE = Path(tempfile.gettempdir()) / "zrebytescale_readings"   # readings of pictures, kept
 READS: dict = {"read": 0, "reused": 0}   # pictures read anew / readings used again, summed
-_NOW: dict = {}   # "cache": the readings folder of the project whose cut is being enlarged (workcache.py)
+_NOW: dict = {}   # "cache": the folder where readings are kept, when it is not CACHE
 
 
 def reading(arr: np.ndarray, method: str, style: str, cache: Path | None = None):
@@ -79,9 +58,8 @@ def reading(arr: np.ndarray, method: str, style: str, cache: Path | None = None)
     return ana
 
 
-OVER = 2.0                 # split and mend are drawn this many times larger and made small (12-13 ユーザー「倍率の2倍くらい
-OVER_MOST_PX = 36_000_000  # にして縮小するようになれば綺麗になる？」: rine's face at 12x made 6x had smoother strands and eyes),
-                           # less when the larger picture would pass this many pixels
+OVER = 2.0                 # split and mend are drawn this many times larger and made small: smoother strands and eyes,
+OVER_MOST_PX = 36_000_000  # less when the larger picture would pass this many pixels
 
 
 def over(size) -> float:
@@ -155,39 +133,3 @@ def split_picture(arr: np.ndarray, size: tuple[int, int], style: str, thick: flo
 
 SPLIT: dict = {}    # split pictures so far: how many, thin-line points drawn again, gradation places kept
 MENDED: dict = {}   # slivers of the drawn pictures enlarged so far (drawing.mend_slivers), summed
-
-
-# Every pixel measure of a cut, in one place. "[]" walks a list (or a single table written without one);
-# (path, default when missing, lists only: the field may also be a name such as an actor's id).
-# Adding a pixel field to cut.py, timing.py or hold.py means adding it here, or to NOT_PX when it is not one:
-# tests/test_enlarge_set.py fails on a field name found in those files and in neither.
-PX_FIELDS = (
-    ("camera[].center", None, False),
-    ("camera_shake[].amplitude", 6.0, False),
-    ("moving[].flow", None, True),                 # 動かす所: background px a second, or the role it goes by
-    ("time[].shake", None, False),                 # a hit-stop's shake
-    ("crowd[].area", None, False),
-    ("crowd[].spacing", None, False),
-    ("effects[].center", None, True),
-    ("effects[].at", None, True),
-    ("effects[].origin", None, True),
-    ("effects[].to", None, True),
-    ("effects[].path", None, True),                # light spray's stroke [[x, y], ...]
-    ("particles[].origin", None, True),
-    ("actors[].position[].xy", None, False),
-    ("actors[].sway.amplitude", 12.0, False),
-    ("actors[].bend[].pivot", None, False),
-    ("actors[].bend[].tip", None, False),
-    ("actors[].bend[].radius", None, False),
-    ("actors[].rigid.floor", None, False),
-    ("actors[].rigid.velocity", None, False),
-    ("actors[].rigid.radius", None, False),
-    ("actors[].rigid.gravity", "rigid", False),
-    ("actors[].motion[].warp.x", None, False),
-    ("actors[].motion[].warp.y", None, False),
-    ("actors[].reach[].keys[].xy", None, False),   # offset from the drawn place (kit px) or a stage place
-    ("actors[].hold[].offset", None, False),       # stage px along / across the bone
-    ("actors[].hold[].grip", None, False),         # px on the prop's picture
-    ("actors[].hold[].both.grip", None, False),    # 両手 (段 7): the other hand's grip, px on the prop's picture
-)
-PX_NAMES = {path.rsplit(".", 1)[-1].replace("[]", "") for path, _, _ in PX_FIELDS}

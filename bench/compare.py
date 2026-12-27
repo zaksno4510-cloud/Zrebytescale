@@ -8,9 +8,10 @@ The other tools are given an advantage on purpose:
 Zrebytescale is told nothing: it runs with its default settings.
 
   pip install . scikit-image drizzle sep
-  python bench/compare.py single  [--seeds 101 102 103] [--only kao telop ...]
-  python bench/compare.py frames  [--seeds 101 102 103]  [--only sen moji ...]
-  python bench/compare.py sky     [--seeds 101 102 103]
+  python bench/compare.py single  [--seeds 101 102] [--only kao telop ...]
+  python bench/compare.py blurs   [--seeds 104]          [--only kao telop ...]
+  python bench/compare.py frames  [--seeds 101 102]  [--only sen moji ...]
+  python bench/compare.py sky     [--seeds 101 102]
   python bench/compare.py table   the-printed-lines.txt
 """
 from __future__ import annotations
@@ -69,10 +70,10 @@ def sharpened(a, t):
     return best((unsharp_mask(a / 255, r, m, channel_axis=2) * 255 for r in (.7, 1., 1.5, 2.5) for m in (0, .3, .7, 1.2, 2.)), t)
 
 
-def deconvolved(a, t, s: float):
-    """Richardson-Lucy, told the true width of the blur"""
+def deconvolved(a, t, s):
+    """Richardson-Lucy, told the true blur (its width, or its whole shape)"""
     from skimage.restoration import richardson_lucy
-    f, k = np.clip(np.float64(a) / 255, 1e-4, 1), bell(s)
+    f, k = np.clip(np.float64(a) / 255, 1e-4, 1), s if isinstance(s, np.ndarray) else bell(s)
     return best((np.dstack([richardson_lucy(f[..., c], k, num_iter=n) for c in range(3)]) * 255 for n in (1, 3, 6, 12, 25)), t)
 
 
@@ -103,6 +104,39 @@ def single(seeds, only) -> None:
                         got[f"Zrebytescale {way}"] = score(one(rgba, 2, way)[0][..., :3], t)
                     for who, s in got.items():
                         print("\t".join(["ROW", "single", group, harm, who, name, str(seed)] + [f"{v:.4f}" for v in s]), flush=True)
+
+
+def smear(what: str, k: float) -> np.ndarray:
+    """A blur that is no bell curve. disc: out of focus, radius 1.5 input px; line: camera shake, 4 input px long. k: px of the picture it is laid on, per input px"""
+    n = int(np.ceil(2.5 * k))
+    y, x = np.mgrid[-n:n + 1, -n:n + 1] / k
+    if what == "disc":
+        a = np.clip((1.5 - np.hypot(x, y)) * k + .5, 0, 1)
+    else:
+        u, v = x * np.cos(.45) + y * np.sin(.45), y * np.cos(.45) - x * np.sin(.45)
+        a = np.clip((2 - np.abs(u)) * k + .5, 0, 1) * np.clip((.25 - np.abs(v)) * k + .5, 0, 1)
+    return a / a.sum()
+
+
+def blurs(seeds, only) -> None:
+    """One picture, enlarged 2x, after blurs that Zrebytescale does not assume (it reads every blur as a bell curve)"""
+    from zrebytescale.draw.enlargefolder import one
+    for group, names in SINGLE.items():
+        for name in names:
+            for seed in seeds if not only or name in only else ():
+                big = drawn(name, seed)
+                t = hard.shrink(big, U // 2)
+                for what in ("disc", "line"):
+                    a = np.float32(hard.shrink(cv2.filter2D(np.float32(big), -1, smear(what, U), borderType=cv2.BORDER_REFLECT_101), U))
+                    a = u8(a + np.random.default_rng(seed).normal(0, 1, a.shape))
+                    cubic = np.clip(cv2.resize(np.float32(a), (t.shape[1], t.shape[0]), interpolation=cv2.INTER_CUBIC), 0, 255)
+                    got = {"OpenCV bicubic": score(cubic, t), "bicubic + unsharp mask (scikit-image, best setting)": sharpened(cubic, t),
+                           "bicubic + Richardson-Lucy (scikit-image, true blur, best setting)": deconvolved(cubic, t, smear(what, 2))}
+                    rgba = np.dstack([a, np.full(a.shape[:2], 255, np.uint8)])
+                    for way in ("auto", "kirei", "kukkiri"):
+                        got[f"Zrebytescale {way}"] = score(one(rgba, 2, way)[0][..., :3], t)
+                    for who, s in got.items():
+                        print("\t".join(["ROW", "blurs", group, what, who, name, str(seed)] + [f"{v:.4f}" for v in s]), flush=True)
 
 
 def shaken(big, r, many=8, noise=2.):
@@ -203,9 +237,9 @@ def told(lines) -> None:
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("what", choices=("single", "frames", "sky", "table"))
+    p.add_argument("what", choices=("single", "blurs", "frames", "sky", "table"))
     p.add_argument("files", nargs="*", help="table: files that hold the printed ROW lines")
-    p.add_argument("--seeds", type=int, nargs="+", default=[101, 102, 103])
+    p.add_argument("--seeds", type=int, nargs="+", default=[101, 102])
     p.add_argument("--only", nargs="+")
     a = p.parse_args()
     if a.what == "table":
@@ -213,7 +247,7 @@ def main() -> None:
     elif a.what == "sky":
         sky(a.seeds)
     else:
-        {"single": single, "frames": frames}[a.what](a.seeds, a.only)
+        {"single": single, "blurs": blurs, "frames": frames}[a.what](a.seeds, a.only)
 
 
 if __name__ == "__main__":
