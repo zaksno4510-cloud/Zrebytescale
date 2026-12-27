@@ -18,7 +18,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-from . import room
+from . import rim, room
 from .diagnose import BLOCKS, GRAIN, blocks_of
 from .stack import noise_of
 
@@ -244,7 +244,7 @@ def enlarge(rgba: np.ndarray, size: tuple[int, int], style: str = "cel", teach: 
     g, noise, how, plain = way.mix, way.noise, way.told, way.told["jpeg"]
     if not far:
         X = _mix(pic, size, g, draw, noise, plain, False)
-        return _back(X if plain or not how["tried"] else settle(X, pic, 8, noise), clear), how
+        return rim.finish(_back(X if plain or not how["tried"] else settle(X, pic, 8, noise), clear), rgba), how
     X, at = pic, (w, h)
     while at != tuple(size):                                             # 2 倍ずつ
         now = tuple(size) if size[0] / at[0] <= FAR + 1e-6 else (int(at[0] * 2), int(at[1] * 2))
@@ -253,4 +253,4 @@ def enlarge(rgba: np.ndarray, size: tuple[int, int], style: str = "cel", teach: 
     if k <= ONCE + 1e-6:
         X = (X + _mix(pic, size, g, draw, noise, plain, True)) / 2
     X = along(X, k / 2)
-    return _back(np.clip(X, 0, 255) if plain else settle(X, pic, 3, noise), clear), how
+    return rim.finish(_back(np.clip(X, 0, 255) if plain else settle(X, pic, 3, noise), clear), rgba), how
