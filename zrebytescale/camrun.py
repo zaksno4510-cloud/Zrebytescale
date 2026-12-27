@@ -8,7 +8,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from . import proof
+from . import proof, seeing
 from . import skyfile as F
 from .camera import CameraError, enlarge, movers
 from .moonrun import MoonError, gather
@@ -84,15 +84,17 @@ def run(items, out, at: str | None = None, box=None, scale: int = 4, reach: int 
             failed.append((b, str(error)))
             continue
         beside = name.with_name(f"{name.stem}_1コマ{name.suffix}")
+        clear = name.with_name(f"{name.stem}_見やすい版{name.suffix}")
         _write(name, m.picture)
         _write(beside, m.single)
+        _write(clear, seeing.easier(m.picture, m.scale))
         solid = m.sure > .5
         fits = proof.share(m.off_map[solid][None]) if solid.any() else 0.
         off = None
         if fits < .99:                                                   # 黒：合った所　白：雑音では説明できない食い違い
             off = name.with_name(f"{name.stem}_合わない所.png")
             _write(off, np.clip(m.off_map / 2, 0, 1) * 255)
-        done.append({"out": str(name), "beside": str(beside), "off": str(off) if off else None, "box": list(m.box), "used": len(m.used), "blur": m.blur, "noise": round(m.noise, 1),
+        done.append({"out": str(name), "beside": str(beside), "clear": str(clear), "off": str(off) if off else None, "box": list(m.box), "used": len(m.used), "blur": m.blur, "noise": round(m.noise, 1),
                      "worth": round(m.worth, 2), "still": m.told["still"], "curved": m.told["curved"], "solid": round(float(solid.mean()), 2), "fits": round(fits, 3)})
     if not done:
         raise CameraError("動く物は見つかりましたが、どれも追えませんでした：" + failed[0][1])
@@ -109,6 +111,7 @@ def tell(q: dict, scale: int) -> list[str]:
         out.append(f"  写っている細かさは、コマの画素のおよそ {q['worth']:.1f} 倍まで。新しい細かさは増えていません（雑音・ぼけ・圧縮の荒れを直しました）")
     else:
         out.append(f"  写っている細かさは、コマの画素のおよそ {q['worth']:.1f} 倍まで。{scale} 倍に広げても、それより細かい物は見えません")
+    out.append(f"  人が見るための、輪郭をはっきりさせた絵 → {q['clear']}（確かめる時は、はじめの絵と 1 コマの方を見てください）")
     if q["solid"] < .97:
         out.append(f"  直したのは枠の {q['solid'] * 100:.0f} %。残りは、別の動きをしたか、形が変わったので、1 コマのままにしました")
     out.append(f"  もう一度ぼかして、元のコマと合った所：{q['fits'] * 100:.1f} %" + (f"　合わない所の地図 → {q['off']}" if q["off"] else ""))
@@ -138,7 +141,7 @@ def _box(text: str) -> tuple:
 
 def arguments(p) -> None:
     p.add_argument("items", type=Path, nargs="+", help="動画（mp4・avi・mov・mkv）か、連番のフォルダ")
-    p.add_argument("-o", "--out", type=Path, required=True, help="書く名前（png など）。そのまま広げた 1 コマも、となりに書く")
+    p.add_argument("-o", "--out", type=Path, required=True, help="書く名前（png など）。そのまま広げた 1 コマと、輪郭をはっきりさせた「見やすい版」も、となりに書く")
     p.add_argument("--at", help="どのコマを直すか。コマの番号（120）か秒（4.5s）。省くと、まん中")
     p.add_argument("--box", type=_box, help="直す物の枠：左,上,幅,高さ（画素）。省くと、動く物を自分で探す")
     p.add_argument("--scale", type=int, default=4, help="何倍に広げるか（2〜8、既定 4）")

@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bench"))
 import street as T  # noqa: E402
 
 from zrebytescale import camera as C  # noqa: E402
+from zrebytescale import seeing  # noqa: E402
 from zrebytescale.cli import main  # noqa: E402
 
 K = 2
@@ -181,6 +182,30 @@ def test_finds_the_thing_that_moves():
     assert C.movers(getter(np.repeat(s.frames[:1], 6, 0)), 6, 3) == []
 
 
+def blurred_sign(up=1.):
+    """右半分に大きな四角、左上に字。4 倍に直した絵のように、少しにじんでいる"""
+    a = np.full((240, 320, 3), 150, np.uint8)
+    cv2.rectangle(a, (180, 60), (290, 190), (60, 70, 90), -1)
+    cv2.putText(a, "8036", (14, 70), cv2.FONT_HERSHEY_SIMPLEX, 1.4, (30, 30, 30), 5, cv2.LINE_AA)
+    return cv2.GaussianBlur(np.float32(a), (0, 0), 3.5) * up
+
+
+def test_the_easy_to_see_picture_has_firmer_edges_but_leaves_the_letters():
+    a = blurred_sign()
+    b = seeing.easier(a, 4)
+    steep = lambda q: np.abs(np.diff(q[90:160, 160:200, 1], axis=1)).max(1).mean()                # noqa: E731
+    assert steep(b) > 1.4 * steep(a)
+    assert np.abs(b - a)[30:72, 20:116].mean() < 2                       # 字の形は、直した絵のまま
+    flat = np.s_[205:235, 20:140]
+    assert np.abs(b - a)[flat].max() < 3                                 # 昼の絵の明るさは変えない
+
+
+def test_only_a_dark_picture_is_lifted():
+    dark = blurred_sign(.2)
+    b = seeing.easier(dark, 4)
+    assert 1.4 * dark.mean() < b.mean() < 4 * dark.mean() and b.max() < 255
+
+
 def test_command(tmp_path, capsys):
     s = film()
     (tmp_path / "d").mkdir()
@@ -191,7 +216,7 @@ def test_command(tmp_path, capsys):
     said = capsys.readouterr().out
     assert "16 コマから" in said and "倍まで" in said and "元のコマと合った所" in said
     assert np.abs(np.float32(cv2.imread(str(tmp_path / "o.png")))[..., ::-1] - done().picture).max() < 1
-    assert (tmp_path / "o_1コマ.png").exists()
+    assert (tmp_path / "o_1コマ.png").exists() and (tmp_path / "o_見やすい版.png").exists()
 
 
 def test_plain_words_when_it_cannot(tmp_path, capsys):
