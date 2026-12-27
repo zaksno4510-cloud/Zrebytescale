@@ -18,7 +18,7 @@ Every tool gets the same input, and the known answer is used for scoring. The ot
 
 - Columns marked * use, for every single picture, the setting (radius, strength, number of iterations) that comes closest to the answer. A real user cannot do that, because the answer is unknown.
 - Richardson-Lucy is also told the true blur. Drizzle is told the true shifts and the best `pixfrac`.
-- Versions: OpenCV 5.1.0, scikit-image 0.26.0, drizzle 3.1.0, sep 1.4.1, PlanetarySystemStacker 0.9.9, Zrebytescale 0.13.0 development version (the measured methods are the same as in 0.12.0).
+- Versions: OpenCV 5.1.0, scikit-image 0.26.0, drizzle 3.1.0, sep 1.4.1, PlanetarySystemStacker 0.9.9, Zrebytescale 0.13.0 development version (the measured methods are the same as in 0.12.0). `moon` was measured again with 0.14.0.
 - The pictures come from drawing scripts that were also used while Zrebytescale was being developed, with other random seeds. That favours Zrebytescale; the size of the effect is unknown.
 
 ### One picture, 2x
@@ -120,19 +120,21 @@ Drizzle was made to preserve brightness while combining dithered photos, not to 
 
 ### 200 frames of a planet or the Moon, against PlanetarySystemStacker
 
-PlanetarySystemStacker (PSS, GPLv3, version 0.9.9) is an established open-source program for the same task. Both programs read the same six 16-bit SER videos: three drawn planets and three areas of the Moon, 200 frames each, turbulence simulated from wavefronts (D/r0 = 3 to 6). None of the six videos was used to tune Zrebytescale; two of the three Moon areas overlap areas that were used, by about 6 %. PSNR in dB after removing shift, gain and offset, average of six:
+PlanetarySystemStacker (PSS, GPLv3, version 0.9.9) is an established open-source program for the same task. Both programs read the same six 16-bit SER videos: three drawn planets and three areas of the Moon, 200 frames each, turbulence simulated from wavefronts (D/r0 = 3 to 6). Two of the three Moon areas overlap areas used for tuning, by about 6 %. PSNR in dB after removing shift, gain and offset, average of six:
 
 | | against the ideal telescope image | against the true scene |
 |---|---|---|
 | best single frame | 30.0 | 26.9 |
 | PSS, stacked, default settings, not sharpened | 33.7 | 28.4 |
 | PSS + sharpening tuned on the other five videos | 36.1 | 31.4 |
-| PSS + sharpening computed from the answer* | 41.2 | **34.8** |
-| **Zrebytescale `moon`, default settings** | **42.1** | 34.7 |
+| PSS + sharpening computed from the answer* | 41.2 | 34.8 |
+| Zrebytescale `moon` 0.13.0, default settings | 42.1 | 34.7 |
+| **Zrebytescale `moon` 0.14.0, default settings** | **43.5** | **35.3** |
 
-- Against PSS with a sharpening chosen without the answer, `moon` was closer on 6 of 6 videos in both columns. Against PSS with the sharpening computed from the answer (which no user can do), it was closer on 4 of 6 and 3 of 6.
-- **`moon` lost when the air was bad** (D/r0 = 5 and 6), by up to 1.7 dB, because it restores less than it could there.
-- **PSS is much faster**: about 1 second against 8 seconds for these videos, and under 30 seconds against 142 seconds for a real video of 2,271 frames.
+- Against PSS with a sharpening chosen without the answer, `moon` was closer on 6 of 6 videos in both columns. Against PSS with the sharpening computed from the answer (which no user can do), version 0.14.0 was closer on 6 of 6 against the ideal telescope image; against the true scene it was closer on 4, equal on 1 and behind on 1 (the ringed planet, by 0.5 dB).
+- Version 0.13.0 was tuned without these six videos. **Version 0.14.0 was not**: they were among the 34 videos looked at while it was tuned, so its row is somewhat favourable.
+- `moon` can overstate medium-sized contrast, on the Moon by up to 20 % in these tests.
+- **PSS is much faster**: about 1 second against 4–8 seconds for these videos, and under 30 seconds against 142 seconds for a real video of 2,271 frames.
 - PSS was run from its command line. Its sharpening layers were reproduced by formula without the optional bilateral and noise filters. A skilled user working by eye may do better than the third row.
 - The Moon areas come from NASA/GSFC/Arizona State University images (public domain) and are not in this repository. The planet videos can be written with `python bench/moonvideo.py --write FOLDER`.
 
@@ -245,19 +247,19 @@ There is no answer for real photos, so independent photos of the same field serv
 
 ### Synthetic videos
 
-*Measured with version 0.7.0.* Turbulence simulated from wavefronts. PSNR in dB against the original map, which was never blurred by the telescope. The banded planet is **[repeatable: `bench/moonvideo.py`]**; the lunar maps are NASA/USGS LROC WAC (public domain).
+*Measured with version 0.14.0.* Turbulence simulated from wavefronts. PSNR in dB against the original map, which was never blurred by the telescope. The banded planet is **[repeatable: `bench/moonvideo.py`]**; the lunar maps are NASA/USGS LROC WAC (public domain).
 
 | Video | turbulence D/r0 | best single frame | aligned average | moon |
 |---|---|---|---|---|
-| Moon, Ptolemaeus, 100 frames | 2 | 32.9 | 34.1 | **41.2** |
-| Moon, Copernicus, 200 frames | 3 | 29.2 | 30.1 | **37.2** |
-| Banded planet, 200 frames | 3 | 26.2 | 26.3 | **36.4** |
-| Banded planet, 200 frames | 4 | 26.3 | 26.5 | **34.6** |
-| Moon, Tycho, 200 frames | 4 | 26.9 | 27.4 | **34.8** |
-| Moon, Ptolemaeus, 200 frames | 5 | 28.0 | 28.7 | **34.3** |
-| Moon, Copernicus, 200 frames | 6 | 29.4 | 29.6 | **34.4** |
+| Moon, Ptolemaeus, 100 frames | 2 | 33.7 | 34.2 | **42.1** |
+| Moon, Copernicus, 200 frames | 3 | 29.5 | 30.1 | **37.8** |
+| Banded planet, 200 frames | 3 | 26.5 | 26.3 | **35.6** |
+| Banded planet, 200 frames | 4 | 26.6 | 26.5 | **35.0** |
+| Moon, Tycho, 200 frames | 4 | 27.4 | 27.4 | **35.9** |
+| Moon, Ptolemaeus, 200 frames | 5 | 28.2 | 28.7 | **34.5** |
+| Moon, Copernicus, 200 frames | 6 | 29.8 | 29.7 | **35.8** |
 
-The strength of the blur estimate was tuned on these same seven videos.
+The blur estimate was tuned on 34 synthetic videos that include these seven. On four videos made after tuning (D/r0 = 3 to 7) the average rose from 33.2 dB (0.13.0) to 34.4 dB, and from 38.7 dB to 41.0 dB against the ideal telescope image.
 
 ### Real videos
 

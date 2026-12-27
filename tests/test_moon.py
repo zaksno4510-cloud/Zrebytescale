@@ -64,6 +64,39 @@ def test_undoing_the_telescope_comes_closer_to_the_real_thing():
 
 
 @pytest.mark.slow
+def test_bad_air_is_read_as_bad_and_restored():
+    """荒れた空（粗さ 6）を 5 と読んで、控えめに戻していた"""
+    v = film(6., 100)
+    m = stacked(v)
+    assert 5.3 <= m.rough <= 7
+    assert lined(m.picture[..., 0], v.sharp) < .62 * lined(m.plain[..., 0], v.sharp)
+
+
+@pytest.mark.slow
+def test_passing_clouds_are_not_turbulence():
+    v = film()
+    dim = np.random.default_rng(1).uniform(.7, 1, len(v.frames))
+    a, b = stacked(v), M.together(lambda i: np.float32(v.frames[i][..., None] * dim[i]), len(v.frames))[0]
+    assert abs(a.rough - b.rough) < .4 and abs(a.shake - b.shake) < .3
+
+
+def test_the_rim_stops_undoing_too_much():
+    """黒い空の中の丸い物：読んだぼけが本当より強い時だけ、戻す強さを下げる"""
+    y, x = np.mgrid[:200, :200] - 99.5
+    ball = np.float32(np.clip(70.5 - np.hypot(x, y), 0, 1) * .8)
+    f = np.arange(72) / 100
+    u, ring = f / .5, M._ring(200, 200)
+    ideal = np.interp(u, M.FINE, M.IDEAL)
+    true = np.maximum(M._table(3., "M", u), 1e-4)
+    blurred = np.fft.irfft2(np.fft.rfft2(ball) * np.interp(ring, f, true), ball.shape)
+    noise = np.float32(np.random.default_rng(0).normal(0, 2e-4, ball.shape))
+    plain, trust = np.float32(blurred + noise)[..., None], np.where(f < .4, 1., 0.)
+    k = [M._rim(plain, noise[..., None], f, u, ideal / np.maximum(M._table(s, "M", u), 1e-4), trust, 0., 2.) for s in (3., 5.)]
+    assert k[0] >= .95 and k[1] <= .85
+    assert M._rim(plain[60:140, 60:140], noise[60:140, 60:140, None], f, u, ideal / true, trust, 0., 2.) == 1       # 黒い空が無ければ、何もしない
+
+
+@pytest.mark.slow
 def test_ringed_planet_gets_no_dark_halo():
     s = V.saturn(320, 512, 3)
     v = V.video(s, 100, 3., light=1500, seed=4, wide=2., nodes=4)

@@ -1,5 +1,7 @@
 # Zrebytescale
 
+[![DOI](https://zenodo.org/badge/github/1507586739.svg)](https://doi.org/10.5281/zenodo.25694819)
+
 **Image restoration, upscaling and multi-frame stacking without AI models or a GPU** — for illustrations and anime, photographs, video, and astronomical imaging.
 
 English ・ [日本語](https://github.com/zaksno4510-cloud/Zrebytescale/blob/main/README.ja.md)
@@ -37,7 +39,7 @@ Compared with other open-source, non-AI tools on synthetic pictures whose answer
 | Blurred drawings, signs and text, 2x (edge PSNR, blur 0.6 px) | 19.3 dB (sharpening) | **22.5 dB** (`kirei`) |
 | 8 hand-held photos into one, 2x (edge PSNR) | 23.7 dB (drizzle + deconvolution) | **29.2 dB** (`stack`) |
 | 16 photos of a night sky, 132 stars | 77 found, 2.5 false (drizzle + sep) | **86 found, 0 false** (`sky`) |
-| 200 frames of a planet or the Moon (PSNR against the ideal telescope image) | 36.1 dB (PlanetarySystemStacker, sharpening tuned on other videos) | **42.1 dB** (`moon`) |
+| 200 frames of a planet or the Moon (PSNR against the ideal telescope image) | 36.1 dB (PlanetarySystemStacker, sharpening tuned on other videos) | **43.5 dB** (`moon`; 42.1 dB with 0.13.0, which was tuned without these videos) |
 
 It is not better everywhere: it does **not** repair camera shake, `auto` does not remove blur, and on JPEG-damaged leaves and cloth a well-tuned deconvolution is slightly closer.
 
@@ -123,7 +125,7 @@ All options are described in [README.ja.md](https://github.com/zaksno4510-cloud/
 - [BENCHMARKS.md](https://github.com/zaksno4510-cloud/Zrebytescale/blob/main/BENCHMARKS.md) — measured results, conditions, comparison with other open-source tools
 - [ALGORITHMS.md](https://github.com/zaksno4510-cloud/Zrebytescale/blob/main/ALGORITHMS.md) — how each part works
 - [LIMITATIONS.md](https://github.com/zaksno4510-cloud/Zrebytescale/blob/main/LIMITATIONS.md) — what it cannot do, and when to use something else
-- [CITATION.cff](https://github.com/zaksno4510-cloud/Zrebytescale/blob/main/CITATION.cff) — how to cite
+- [CITATION.cff](https://github.com/zaksno4510-cloud/Zrebytescale/blob/main/CITATION.cff) — how to cite. DOI for all versions: [10.5281/zenodo.25694819](https://doi.org/10.5281/zenodo.25694819); for 0.13.0: [10.5281/zenodo.25694820](https://doi.org/10.5281/zenodo.25694820). The DOI identifies an archived copy; it is not a peer review
 - [README.ja.md](https://github.com/zaksno4510-cloud/Zrebytescale/blob/main/README.ja.md) — full manual in Japanese（日本語の説明書）
 
 ## Disclaimer

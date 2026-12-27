@@ -42,8 +42,9 @@ There is no generative AI and no learned model. The drawing modes still change t
 
 **Moon, planets, Sun (`moon`)**
 - Does not correct planetary rotation. Keep Jupiter videos within 2–3 minutes.
-- Restores too little when the air is very turbulent (telescope diameter / r0 of 5 or more), and is several times slower than PlanetarySystemStacker; see [BENCHMARKS.md](BENCHMARKS.md#200-frames-of-a-planet-or-the-moon-against-planetarysystemstacker).
-- In very turbulent air it restores cautiously (fine contrast at 40–70 % of the true strength).
+- Is several times slower than PlanetarySystemStacker; see [BENCHMARKS.md](BENCHMARKS.md#200-frames-of-a-planet-or-the-moon-against-planetarysystemstacker).
+- In very turbulent air (telescope diameter / r0 of 5 or more) the finest detail does not come back.
+- Medium-sized contrast can come out too strong: mostly within 10 % of the truth in our tests, 20 % at worst. Do not use it for photometry of the surface without checking.
 - The even/odd check finds random noise, not a wrong blur estimate that affects both halves.
 
 **Coarse video (`camera`)**
