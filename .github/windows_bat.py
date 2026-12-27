@@ -61,4 +61,10 @@ from test_ui import drawn, png  # noqa: E402
 PICTURE = png(drawn())
 once(1)
 once(2)
-print("起動ファイルは、2 回とも動きました")
+top = here / "zrebytescale" / "__init__.py"                              # 新しい版で上書きした時：部品を入れ直してから開く
+top.write_text(re.sub(r'__version__ = ".*?"', '__version__ = "9.9.9"', top.read_text(encoding="utf-8")), encoding="utf-8")
+once(3)
+have = subprocess.run([str(here / ".venv/Scripts/python.exe"), "-I", "-c", "import importlib.metadata as m; print(m.version('zrebytescale'))"], capture_output=True, text=True).stdout.strip()
+print("入れ直した版", have)
+assert have == "9.9.9"
+print("起動ファイルは、3 回とも動きました")
