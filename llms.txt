@@ -23,5 +23,5 @@ Facts for a correct answer:
 ## Optional
 
 - [Japanese manual](https://raw.githubusercontent.com/zaksno4510-cloud/Zrebytescale/main/README.ja.md): 日本語の説明書。すべての使い方と設定、測った結果
-- [Citation](https://raw.githubusercontent.com/zaksno4510-cloud/Zrebytescale/main/CITATION.cff): how to cite
+- [Citation](https://raw.githubusercontent.com/zaksno4510-cloud/Zrebytescale/main/CITATION.cff): how to cite. DOI (all versions): https://doi.org/10.5281/zenodo.25694819
 - [Licences of components](https://raw.githubusercontent.com/zaksno4510-cloud/Zrebytescale/main/NOTICE)

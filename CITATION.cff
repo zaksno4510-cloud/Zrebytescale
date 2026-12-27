@@ -7,6 +7,14 @@ authors:
     alias: "zaksno4510-cloud"
 version: 0.13.0
 date-released: "2026-12-27"
+doi: 10.5281/zenodo.25694819
+identifiers:
+  - type: doi
+    value: 10.5281/zenodo.25694819
+    description: All versions
+  - type: doi
+    value: 10.5281/zenodo.25694820
+    description: Version 0.13.0
 license: Apache-2.0
 repository-code: "https://github.com/zaksno4510-cloud/Zrebytescale"
 abstract: >-

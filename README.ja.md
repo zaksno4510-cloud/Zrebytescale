@@ -1,5 +1,7 @@
 # Zrebytescale
 
+[![DOI](https://zenodo.org/badge/github/1507586739.svg)](https://doi.org/10.5281/zenodo.25694819)
+
 [English](README.md) ・ 日本語
 
 絵の拡大と直し。**AI は使いません**（学習済みのモデルも、ほかの絵のデータも持たない、計算だけのソフトです）。
