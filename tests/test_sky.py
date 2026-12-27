@@ -155,3 +155,46 @@ def test_a_sky_without_stars_is_refused():
 def test_wcs_is_moved_to_the_finer_grid():
     c = R._place({"CRPIX1": 1., "CD1_1": .4, "CTYPE1": "RA---TAN", "BAYERPAT": "RGGB"}, 2)
     assert c == {"CTYPE1": "RA---TAN", "CRPIX1": 1.5, "CD1_1": .2}
+
+
+@pytest.fixture(scope="module")
+def coloured():
+    """1 画素に 1 色だけ写るカラーカメラ（RGGB）で写した夜空。青い光は赤の 3 割"""
+    s = N.sky(112, stars=40, pairs=0, wide=False, seed=9)
+    y, x = np.mgrid[:112, :112]
+    where = [(y % 2 == 0) & (x % 2 == 0), y % 2 != x % 2, (y % 2 == 1) & (x % 2 == 1)]
+    photos = []
+    for i in range(9):
+        a = N.look(s, i, 9).photo
+        level = np.median(a)
+        r = np.random.default_rng((9, i, 1))
+        b = np.zeros_like(a)
+        for w, f in zip(where, (1., .6, .3)):
+            b[w] = ((a - level) * f + level + r.normal(0, np.sqrt(np.maximum(a, 1) / N.GAIN) * np.sqrt(1 - f * f)))[w]
+        photos.append(np.float32(b)[..., None])
+    return s, photos
+
+
+def test_a_colour_camera_is_solved_from_its_own_pixels(coloured):
+    s, photos = coloured
+    d = stack(lambda i: photos[i], 9, 2, at=0, bayer="RGGB")
+    assert d.picture.shape == (224, 224, 3) and d.fwhm < 4.5
+    near, j = cKDTree(d.stars[:, :2]).query(s.stars[:, :2])
+    bright = (near < 1) & (s.stars[:, 2] > 3000) & (cKDTree(s.stars[:, :2]).query(s.stars[:, :2], 2)[0][:, 1] > 6)
+    assert bright.sum() >= 4 and np.median(near[bright]) < .15
+    assert abs(np.median(d.stars[j[bright], 2] / s.stars[bright, 2]) - (1 + .6 + .3) / 3) < .07
+    assert (cKDTree(s.stars[:, :2]).query(d.stars[:, :2])[0] > 1.5).sum() <= 1         # 色を補った写真では、何百個も出ていた
+    x, y = np.rint(s.stars[np.argmax(s.stars[:, 2]), :2] * 2 + .5).astype(int)
+    peak = d.picture[y, x] - np.median(d.picture, (0, 1))
+    assert abs(peak[1] / peak[0] - .6) < .1 and abs(peak[2] / peak[0] - .3) < .1
+
+
+def test_command_reads_the_colour_pattern(tmp_path, coloured, capsys):
+    _, photos = coloured
+    for i, a in enumerate(photos[:6]):
+        F.write_fits(tmp_path / "空" / f"{i}.fits", a, {"BAYERPAT": "RGGB"})
+    assert F.opened(tmp_path / "空" / "0.fits").bayer == "RGGB"
+    assert main(["sky", str(tmp_path / "空"), "-o", str(tmp_path / "色.fits"), "--scale", "1"]) == 0
+    assert F.opened(tmp_path / "色.fits").size == (112, 112, 3)
+    assert main(["sky", str(tmp_path / "空"), "-o", str(tmp_path / "白黒.fits"), "--bayer", "XYZ"]) == 2
+    capsys.readouterr()

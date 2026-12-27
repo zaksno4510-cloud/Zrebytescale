@@ -980,12 +980,15 @@ def stack(load, many: int, k: int = 2, at: int | None = None, fwhm: float | None
     good = [i for i, s in enumerate(seen) if s.move is not None]
     if len(good) < .5 * many:
         raise SkyError(f"{many} 枚のうち {many - len(good)} 枚で、星の並びが基準の写真（{at + 1} 枚目）と合いません。はっきり写った星が少なすぎるか、違う空の写真が混じっています")
-    slim = float(np.median([seen[i].shape[0] for i in good])) < SLIM or bool(bayer)
+    usual = float(np.median([seen[i].shape[0] for i in good]))
+    slim = usual < SLIM or bool(bayer)
     sure = _sure(seen, at) if slim else None                             # 星が 1〜2 画素に収まる写真：宇宙線と間違えないよう、確かな星だけで、ぼけを読み直す
-    if slim and len(sure) >= 3:
+    odd = [i for i in good if abs(np.log(seen[i].shape[0] / usual)) > .25] if slim and len(sure) >= 3 else []
+    if odd:
         with ThreadPoolExecutor(min(threads, 4)) as pool:
-            seen = list(pool.map(lambda i: seen[i] if seen[i].move is None else _again(clean(i), seen[i], full, 1., _there(sure, seen[i].move)), range(many)))
-        _lights(seen, at)
+            for i, s in zip(odd, list(pool.map(lambda i: _again(clean(i), seen[i], full, 1., _there(sure, seen[i].move)), odd))):
+                seen[i] = s
+        together(seen, at)
     level(seen, at, size)
     if bayer:
         return _colours(load, seen, at, size, k, fwhm, full, gain, threads, stars, say, bayer, sure)
