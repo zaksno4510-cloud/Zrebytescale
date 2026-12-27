@@ -30,13 +30,14 @@ Zrebytescale is a non-generative image restoration and super-resolution tool wri
 
 ## How good is it?
 
-Compared with other open-source, non-AI tools on synthetic pictures whose answer is known. The other tools were given their best setting for every picture; Zrebytescale ran with its defaults.
+Compared with other open-source, non-AI tools on synthetic pictures whose answer is known. The other tools were given their best setting for every picture (in the last row: a setting tuned on other videos); Zrebytescale ran with its defaults.
 
 | Test | Best other tool measured | Zrebytescale |
 |---|---|---|
 | Blurred drawings, signs and text, 2x (edge PSNR, blur 0.6 px) | 19.3 dB (sharpening) | **22.5 dB** (`kirei`) |
 | 8 hand-held photos into one, 2x (edge PSNR) | 23.7 dB (drizzle + deconvolution) | **29.2 dB** (`stack`) |
 | 16 photos of a night sky, 132 stars | 77 found, 2.5 false (drizzle + sep) | **86 found, 0 false** (`sky`) |
+| 200 frames of a planet or the Moon (PSNR against the ideal telescope image) | 36.1 dB (PlanetarySystemStacker, sharpening tuned on other videos) | **42.1 dB** (`moon`) |
 
 It is not better everywhere: it does **not** repair camera shake, `auto` does not remove blur, and on JPEG-damaged leaves and cloth a well-tuned deconvolution is slightly closer.
 

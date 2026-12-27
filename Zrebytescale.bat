@@ -13,7 +13,12 @@ if not defined PY goto nopython
 %PY% -m venv .venv || goto failed
 
 :ready
-"%RUN%" -c "import numpy, scipy, cv2, PIL" >nul 2>&1 || "%RUN%" -m pip install . || goto failed
+rem Install the parts it needs, also after this folder was replaced by another version. Without the internet, go on if the old parts still work.
+"%RUN%" -c "import numpy, scipy, cv2, PIL, importlib.metadata as m, zrebytescale as z; raise SystemExit(m.version('zrebytescale') != z.__version__)" >nul 2>&1 && goto start
+"%RUN%" -m pip install . && goto start
+"%RUN%" -c "import numpy, scipy, cv2, PIL" >nul 2>&1 || goto failed
+
+:start
 "%RUN%" -m zrebytescale ui
 if errorlevel 1 pause
 exit /b

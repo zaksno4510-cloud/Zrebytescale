@@ -18,7 +18,7 @@ Every tool gets the same input, and the known answer is used for scoring. The ot
 
 - Columns marked * use, for every single picture, the setting (radius, strength, number of iterations) that comes closest to the answer. A real user cannot do that, because the answer is unknown.
 - Richardson-Lucy is also told the true blur. Drizzle is told the true shifts and the best `pixfrac`.
-- Versions: OpenCV 5.1.0, scikit-image 0.26.0, drizzle 3.1.0, sep 1.4.1, Zrebytescale 0.13.0 development version (the measured methods are the same as in 0.12.0).
+- Versions: OpenCV 5.1.0, scikit-image 0.26.0, drizzle 3.1.0, sep 1.4.1, PlanetarySystemStacker 0.9.9, Zrebytescale 0.13.0 development version (the measured methods are the same as in 0.12.0).
 - The pictures come from drawing scripts that were also used while Zrebytescale was being developed, with other random seeds. That favours Zrebytescale; the size of the effect is unknown.
 
 ### One picture, 2x
@@ -117,6 +117,24 @@ Zrebytescale reads every blur as a bell curve (Gaussian), the same in all direct
 | **Zrebytescale `sky`** | **86.4** | **0.0** | **0.011 px** | **4.8** |
 
 Drizzle was made to preserve brightness while combining dithered photos, not to undo the blur of the atmosphere, so separating close pairs is not its purpose.
+
+### 200 frames of a planet or the Moon, against PlanetarySystemStacker
+
+PlanetarySystemStacker (PSS, GPLv3, version 0.9.9) is an established open-source program for the same task. Both programs read the same six 16-bit SER videos: three drawn planets and three areas of the Moon, 200 frames each, turbulence simulated from wavefronts (D/r0 = 3 to 6). None of the six videos was used to tune Zrebytescale; two of the three Moon areas overlap areas that were used, by about 6 %. PSNR in dB after removing shift, gain and offset, average of six:
+
+| | against the ideal telescope image | against the true scene |
+|---|---|---|
+| best single frame | 30.0 | 26.9 |
+| PSS, stacked, default settings, not sharpened | 33.7 | 28.4 |
+| PSS + sharpening tuned on the other five videos | 36.1 | 31.4 |
+| PSS + sharpening computed from the answer* | 41.2 | **34.8** |
+| **Zrebytescale `moon`, default settings** | **42.1** | 34.7 |
+
+- Against PSS with a sharpening chosen without the answer, `moon` was closer on 6 of 6 videos in both columns. Against PSS with the sharpening computed from the answer (which no user can do), it was closer on 4 of 6 and 3 of 6.
+- **`moon` lost when the air was bad** (D/r0 = 5 and 6), by up to 1.7 dB, because it restores less than it could there.
+- **PSS is much faster**: about 1 second against 8 seconds for these videos, and under 30 seconds against 142 seconds for a real video of 2,271 frames.
+- PSS was run from its command line. Its sharpening layers were reproduced by formula without the optional bilateral and noise filters. A skilled user working by eye may do better than the third row.
+- The Moon areas come from NASA/GSFC/Arizona State University images (public domain) and are not in this repository. The planet videos can be written with `python bench/moonvideo.py --write FOLDER`.
 
 ## 2. Illustrations and anime
 
