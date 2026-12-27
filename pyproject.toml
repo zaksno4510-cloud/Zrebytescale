@@ -21,6 +21,9 @@ zrebytescale = "zrebytescale.cli:main"
 [tool.setuptools]
 packages = ["zrebytescale", "zrebytescale.draw", "zrebytescale.measure"]
 
+[tool.setuptools.package-data]
+zrebytescale = ["ui.html"]
+
 [tool.setuptools.dynamic]
 version = {attr = "zrebytescale.__version__"}
 

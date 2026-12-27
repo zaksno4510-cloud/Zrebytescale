@@ -5,7 +5,8 @@ python -m zrebytescale sample <絵> -o <出力の絵> --with 形の見本.png --
 python -m zrebytescale stack  <連番のフォルダ か 絵 …> -o <出力の絵 か フォルダ（--all）>
 python -m zrebytescale sky    <望遠鏡の写真のフォルダ か 写真 …> -o <出力.fits>
 python -m zrebytescale moon   <月・惑星の動画（SER・AVI・FITS） か 連番のフォルダ> -o <出力.fits>
-python -m zrebytescale camera <監視カメラなどの動画> --at 秒 -o <出力.png>"""
+python -m zrebytescale camera <監視カメラなどの動画> --at 秒 -o <出力.png>
+python -m zrebytescale ui      （画面で使う）"""
 from __future__ import annotations
 
 import argparse
@@ -53,5 +54,9 @@ def main(argv=None) -> int:
     q = sub.add_parser("camera", help="画素の粗い動画から、動く物を追って、細かく直す（何も描き足さない）")
     camrun.arguments(q)
     q.set_defaults(run=camrun.run_cli)
+    from . import ui
+    q = sub.add_parser("ui", help="画面で使う（このコンピューター内でのみ動作。外部へは送信しない）")
+    ui.arguments(q)
+    q.set_defaults(run=ui.run_cli)
     a = p.parse_args(argv)
     return a.run(a)
