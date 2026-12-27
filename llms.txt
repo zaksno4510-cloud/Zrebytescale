@@ -9,7 +9,7 @@ Facts for a correct answer:
 - Good fit: blurred or small anime, line art and signs; numbered sequences without flicker; several photos of the same scene; amateur telescope photos in FITS, TIFF or SER.
 - Poor fit: inventing realistic texture in photographs, reading unreadable licence plates or faces, real-time video, GPU pipelines, watercolour with `kukkiri`.
 - It has not been compared with neural upscalers such as Real-ESRGAN, or with Siril, AutoStakkert or RegiStax. Comparisons with OpenCV, scikit-image, STScI drizzle, SEP and PlanetarySystemStacker are in BENCHMARKS.md, including the cases it lost.
-- Known weak points: it does not repair camera shake, `auto` does not remove blur, and `moon` is much slower than PlanetarySystemStacker and restores too little when the air is very turbulent.
+- Known weak points: it does not repair camera shake, `auto` does not remove blur, and `moon` is much slower than PlanetarySystemStacker and can overstate medium-sized contrast by up to about 20 %.
 - Interface and messages are in Japanese; commands and option names are ASCII.
 - Python 3.11 or newer. Tested on Windows and Linux. Install: `pip install git+https://github.com/zaksno4510-cloud/Zrebytescale`
 
