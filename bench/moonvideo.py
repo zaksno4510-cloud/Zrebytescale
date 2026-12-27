@@ -190,11 +190,14 @@ def main() -> None:
             b = cv2.warpAffine(np.float32(x), np.float32([[1, 0, -q - d[0]], [0, 1, -y - d[1]]]), box.shape[::-1], flags=cv2.INTER_CUBIC)
             best = min(best, float(np.mean((b - b.mean() - box + box.mean()) ** 2)))
         return -10 * np.log10(best / np.ptp(t) ** 2)
-    print("粗さ　読んだ粗さ　1 コマ　重ねただけ　moon（dB）")
+    print("答え 1：望遠鏡の限界の姿（moon は --lens 0）　答え 2：元の絵そのもの（moon は初期設定）。どれも dB\n粗さ　読んだ粗さ　｜答え 1：1 コマ　重ねただけ　moon　｜答え 2：1 コマ　重ねただけ　moon")
     for s in a.seeing:
         v = video(jupiter(512, 3), a.measure, s, light=1500, seed=7, wide=2., nodes=5)
-        m, _ = together(lambda i: v.frames[i][..., None], a.measure)
-        print(f"{s:g}　{m.rough:.1f}　" + "　".join(f"{near(x[..., 0], v.truth):.1f}" for x in (m.one, m.plain, m.picture)))
+        line = []
+        for lens, answer in ((0., v.truth), (1., v.sharp)):
+            m, _ = together(lambda i: v.frames[i][..., None], a.measure, lens=lens)
+            line.append("　".join(f"{near(x[..., 0], answer):.1f}" for x in (m.one, m.plain, m.picture)))
+        print(f"{s:g}　{m.rough:.1f}　｜" + "　｜".join(line), flush=True)
 
 
 if __name__ == "__main__":

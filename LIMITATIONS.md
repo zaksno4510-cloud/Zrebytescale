@@ -42,6 +42,7 @@ There is no generative AI and no learned model. The drawing modes still change t
 
 **Moon, planets, Sun (`moon`)**
 - Does not correct planetary rotation. Keep Jupiter videos within 2–3 minutes.
+- Restores too little when the air is very turbulent (telescope diameter / r0 of 5 or more), and is several times slower than PlanetarySystemStacker; see [BENCHMARKS.md](BENCHMARKS.md#200-frames-of-a-planet-or-the-moon-against-planetarysystemstacker).
 - In very turbulent air it restores cautiously (fine contrast at 40–70 % of the true strength).
 - The even/odd check finds random noise, not a wrong blur estimate that affects both halves.
 
@@ -63,6 +64,6 @@ There is no generative AI and no learned model. The drawing modes still change t
 | Convincing new texture in photographs, invented by a model | A neural upscaler such as Real-ESRGAN |
 | Real-time or GPU video upscaling | A GPU upscaler |
 | A complete astrophotography workflow (colour calibration, stretching, plate solving) | Siril, or the pipelines built on Astropy |
-| Choosing and stacking planetary frames in a graphical program | A dedicated planetary stacker |
+| Choosing planetary frames by eye, or stacking thousands of them quickly | A dedicated planetary stacker such as PlanetarySystemStacker |
 
 Zrebytescale **has not been measured against neural upscalers or these astrophotography programs**. What has been measured is in [BENCHMARKS.md](BENCHMARKS.md).
