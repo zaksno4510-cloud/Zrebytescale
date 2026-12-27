@@ -48,7 +48,7 @@ def optics(ratio: float | None, pixel: float | None, wave: float) -> float | Non
     return pixel / (wave / 1000 * ratio)
 
 
-def run(items, out, scale: int = 1, best: float = 100., strength: float = 1., fratio=None, pixel=None, wave: float = 550., dark=None, flat=None, bayer: str | None = None, threads: int = 4, entire: bool = False, say=print) -> dict:
+def run(items, out, scale: int = 1, best: float = 100., strength: float = 1., lens: float = 1., fratio=None, pixel=None, wave: float = 550., dark=None, flat=None, bayer: str | None = None, threads: int = 4, entire: bool = False, say=print) -> dict:
     began, out = time.monotonic(), Path(out)
     files = gather(items)
     if out.suffix.lower() not in OUT:
@@ -58,8 +58,8 @@ def run(items, out, scale: int = 1, best: float = 100., strength: float = 1., fr
         raise MoonError("-o が元の動画と同じです。別の名前にしてください")
     if not 0 < best <= 100:
         raise MoonError("--best は 0 より大きく 100 までです")
-    if not 0 <= strength <= 1:
-        raise MoonError("--strength は 0〜1 です")
+    if not (0 <= strength <= 1 and 0 <= lens <= 1):
+        raise MoonError("--strength と --lens は 0〜1 です")
     films = [F.opened(p, True) for p in files]
     size = films[0].size
     for p in films:
@@ -87,7 +87,7 @@ def run(items, out, scale: int = 1, best: float = 100., strength: float = 1., fr
         a = np.float32(p.at(j)) - black
         return np.float32(a / even if even is not None else a)
     grid = np.array(["RGB".index(c) for c in bayer]).reshape(2, 2) if bayer else None
-    d, _ = together(load, len(all_), grid, scale, best / 100, cut, 40, strength, threads, say, entire)
+    d, _ = together(load, len(all_), grid, scale, best / 100, cut, 40, strength, lens, threads, say, entire)
     note = [f"zrebytescale {__version__} moon", f"frames {d.used}/{d.many}, D/r0 {d.rough:.1f}, residual jitter {d.shake:.2f} px, scale {scale}"]
     one = d.one
     if bayer:
@@ -99,17 +99,19 @@ def run(items, out, scale: int = 1, best: float = 100., strength: float = 1., fr
         else:
             F.write_picture(path, a, low, high)
     names = [p.path.name + (f"[{j}]" if p.many > 1 else "") for p, j in all_]
-    return {"out": str(out), "beside": {k: str(v) for k, v in beside.items()}, "frames": d.many, "used": d.used, "left": [names[i] for i in d.left], "best": names[d.top], "rough": round(d.rough, 1), "shake": round(d.shake, 2), "reach": round(d.reach, 2), "warp": round(d.warp, 2), "off": d.off, "size": d.picture.shape[1::-1], "bayer": bayer, "seconds": round(time.monotonic() - began, 1)}
+    return {"out": str(out), "beside": {k: str(v) for k, v in beside.items()}, "frames": d.many, "used": d.used, "left": [names[i] for i in d.left], "best": names[d.top], "rough": round(d.rough, 1), "shake": round(d.shake, 2), "reach": round(d.reach, 2), "warp": round(d.warp, 2), "agreed": round(d.agreed, 2), "off": d.off, "size": d.picture.shape[1::-1], "bayer": bayer, "seconds": round(time.monotonic() - began, 1)}
 
 
 def run_cli(a) -> int:
     try:
-        got = run(a.items, a.out, a.scale, a.best, a.strength, a.fratio, a.pixel, a.wave, a.dark, a.flat, a.bayer, entire=a.entire, say=lambda t: print(t, file=sys.stderr, flush=True))
+        got = run(a.items, a.out, a.scale, a.best, a.strength, a.lens, a.fratio, a.pixel, a.wave, a.dark, a.flat, a.bayer, entire=a.entire, say=lambda t: print(t, file=sys.stderr, flush=True))
     except (MoonError, F.SkyFileError) as error:
         print(f"moon: {error}")
         return 2
     print(f"{got['used']}/{got['frames']} コマを重ねました　{got['size'][0]}×{got['size'][1]} px　{got['seconds']} 秒　→ {got['out']}")
-    print(f"空気のゆがみ {got['warp']} px　粗さ（口径/r0） {got['rough']}　戻せた細かさ：望遠鏡の限界の {round(got['reach'] * 100)} %　いちばんよく写ったコマ：{got['best']}")
+    limit = "望遠鏡の限界" if a.fratio else "画素で写せる限界"
+    print(f"空気のゆがみ {got['warp']} px　粗さ（口径/r0） {got['rough']}　戻せた細かさ：{limit}の {round(got['reach'] * 100)} %　いちばんよく写ったコマ：{got['best']}")
+    print(f"偶数番目と奇数番目のコマを別々に重ねても同じ模様が出た細かさ：{limit}の {round(got['agreed'] * 100)} % まで")
     if got["left"]:
         print(f"  使わなかったコマ {len(got['left'])}（同じ物が写っていない）：{'、'.join(got['left'][:5])}{' ほか' if len(got['left']) > 5 else ''}")
     return 0
@@ -120,7 +122,8 @@ def arguments(p) -> None:
     p.add_argument("-o", "--out", type=Path, required=True, help="書く名前（fits・tif・png）。重ねただけの絵と、いちばんよい 1 コマも、となりに書く")
     p.add_argument("--scale", type=int, default=1, help="細かさ（1〜3、既定 1）。1 コマの画素が粗い時に")
     p.add_argument("--best", type=float, default=100., help="はっきり写った順に、何 %% のコマを使うか（既定 100）")
-    p.add_argument("--strength", type=float, default=1., help="ぼけを戻す強さ（0〜1、既定 1。0 で重ねるだけ）")
+    p.add_argument("--strength", type=float, default=1., help="空気のぼけを戻す強さ（0〜1、既定 1。0 で重ねるだけ）")
+    p.add_argument("--lens", type=float, default=1., help="望遠鏡そのもののぼけを戻す強さ（0〜1、既定 1。0 で、ゆらぎの無い空で見える姿まで）")
     p.add_argument("--fratio", type=float, help="口径比（F 値。バローレンズを入れた後の数）。--pixel と一緒に")
     p.add_argument("--pixel", type=float, help="カメラの画素の大きさ（µm）")
     p.add_argument("--wave", type=float, default=550., help="光の波長（nm、既定 550。水素の赤なら 656）")

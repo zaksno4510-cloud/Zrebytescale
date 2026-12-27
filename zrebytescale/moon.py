@@ -4,8 +4,8 @@
   1. 全部のコマの、大きなずれを合わせる。はっきり写ったコマだけで、見本を作る
   2. 見本と比べて、場所ごとのゆがみを読み、まっすぐに戻して重ねる（はっきり写った場所ほど、少し重く）
   3. 残ったぼけの強さを、コマどうしのばらつきから読む（空気のゆらぎの統計の表と比べる）
-  4. 望遠鏡がゆらぎなしで見た時の見え方まで、ぼけを戻す。雑音に埋もれた細かさは、戻さない
-何も描き足さない。戻す先は「その望遠鏡の口径で見える限り」まで。"""
+  4. 空気のぼけと、望遠鏡そのもののぼけを戻す。雑音に埋もれた細かさと、望遠鏡の限界より細かい所は、戻さない
+何も描き足さない。黒い空がある時は「光はマイナスにならない」ことだけを使って、縁のまわりの波を消す。"""
 from __future__ import annotations
 
 from collections import deque
@@ -60,6 +60,8 @@ TABLE = {
 IDEAL = np.float64("10000 8602 7232 5908 4906 4009 3530 3100 2363 1586 884 331 10".split()) / 1e4   # ゆらぎなしの時の応答
 LOG2 = .6931            # 雑音の強さは指数分布なので、真ん中の値は平均の .69 倍
 AGAIN = 2                 # 場所ごとのゆがみを読む回数
+DOUBT, WIDE = 3., 2.5     # 増えた細かさを足す条件：雑音の強さの何倍を引くか・どのくらいの広さで比べるか
+AGREE = .9                # 偶数番目と奇数番目のコマの一致が、これ以上の細かさを「確かめた」と言う
 SPREAD = 12.              # px：ゆがみを、このくらいなめらかにならす
 KEEP = .35                # 全体の一致がこれより低いコマ（雲・別の物）は使わない
 
@@ -79,6 +81,7 @@ class Moon:
     shake: float                         # 残った揺れ（px）
     reach: float                         # 雑音に埋もれずに戻せた細かさ（望遠鏡の限界を 1 として）
     warp: float                          # 場所ごとのゆがみの大きさ（px）
+    agreed: float                        # 偶数番目と奇数番目のコマを別に重ねて、一致した細かさ（望遠鏡の限界を 1 として）
     left: list = field(default_factory=list)
     top: int = 0                         # いちばんはっきり写ったコマの番号
     off: list = field(default_factory=list)     # 赤・青の、緑からのずれ（px）
@@ -218,30 +221,72 @@ def _read(f, pair, total, noise, count, vary, cut):
 
 
 VARY, SMALL, MOST = 2., .75, 12.      # 手がかり「コマごとのばらつき」の重み・表との比（7 本の自作動画で、かけ過ぎない側に合わせた）・戻す強さの上限
+LENS = 20.                # 望遠鏡のぼけまで戻す時の、強さの上限
 
 
-def _undone(a: np.ndarray, f: np.ndarray, back: np.ndarray, trust: np.ndarray, read: float) -> np.ndarray:
+def _undone(a: np.ndarray, f: np.ndarray, back: np.ndarray, trust: np.ndarray, read: float, most: float = MOST, sky: float | None = None) -> np.ndarray:
     """ぼけを戻す。絵の外は、いったん折り返しで埋めてから「戻した絵をもう一度ぼかした物」に置きかえていく（端の波を出さない）。
-    read：画素を読む式でなまった分（読んだ画素の幅。0 なら無し）"""
+    read：画素を読む式でなまった分（読んだ画素の幅。0 なら無し）。
+    sky：黒い空の明るさ（あれば、それより暗い所を作らない）"""
     e = 32
     p = np.pad(np.float32(a), e, mode="reflect")
     h, w = (FT.next_fast_len(n) for n in p.shape)
     soft = _window(h, w)
     p = np.pad(p, ((0, h - p.shape[0]), (0, w - p.shape[1])), mode="edge")
-    level = float(a.mean())
+    level = float(a.mean()) if sky is None else sky
     p = (p - level) * soft
     ring = _ring(h, w)
     gain, keep = np.float32(np.interp(ring, f, back)), np.float32(np.interp(ring, f, trust))
     if read:
         gain = gain * np.float32(np.minimum(1 / (np.sinc(np.fft.fftfreq(h) * read)[:, None] * np.sinc(np.fft.rfftfreq(w) * read)[None]) ** 2, 4))
-    gain = np.minimum(gain, MOST)
+    gain = np.minimum(gain, most)
     here = np.s_[e:e + a.shape[0], e:e + a.shape[1]]
     known = p[here].copy()
     for _ in range(6):
         P = FT.rfft2(p) * keep
         p = FT.irfft2(P, (h, w)) * soft                                  # 戻してから、またぼかすと、ここに来る
         p[here] = known
-    return np.float32(FT.irfft2(FT.rfft2(p) * gain * keep, (h, w))[here] + level)
+    X = FT.rfft2(p) * gain * keep
+    if sky is None:
+        return np.float32(FT.irfft2(X, (h, w))[here] + level)
+    # 空より暗くならない絵のうち、X にいちばん近い物。近さは、細かさごとの確かさで量る（確かな所ほど動かさない）
+    sure = keep / np.maximum(1 - keep, 1e-4) / np.maximum(gain, 1e-3) ** 2
+    sure = np.clip(sure / sure[ring < .02].max(), 1e-3, 1)
+    z, v = np.maximum(FT.irfft2(X, (h, w)), 0), np.zeros((h, w), np.float32)
+    for _ in range(30):
+        x = FT.irfft2((sure * X + .01 * FT.rfft2(z - v)) / (sure + .01), (h, w))
+        z = np.maximum(x + v, 0)
+        v = v + x - z
+    return np.float32(z[here] + level)
+
+
+def _dark(a: np.ndarray):
+    """黒い空の所（無ければ None）：低い所にかたまった、平らな広がり"""
+    g = cv2.GaussianBlur(np.float32(a.mean(2)), (0, 0), 2)
+    low, high = np.percentile(g, 1), np.percentile(g, 99.5)
+    on = g < low + .03 * (high - low)
+    return on if on.mean() > .15 else None
+
+
+def _finish(plain, gap, f, u, back, trust, read, lens, dot) -> np.ndarray:
+    """ぼけを戻した絵。u：細かさ（望遠鏡の限界を 1 として）。gap：雑音の見本。dot：望遠鏡の見分けられる大きさ（この絵の px）
+
+    望遠鏡のぼけは、限界に近いほど控えめに戻す。そこで増えた細かさを、同じように戻した雑音と場所ごとに比べて、雑音より強い所だけを足す"""
+    if not lens:
+        return np.stack([_undone(plain[..., c], f, back, trust, read) for c in range(plain.shape[2])], 2)
+    dark = _dark(plain)
+    gain = back * (np.clip(1 - u ** 2, 0, 1) / np.maximum(np.interp(u, FINE, IDEAL), 1e-4)) ** lens
+    even = lambda a: cv2.GaussianBlur(a ** 2, (0, 0), WIDE * dot)          # noqa: E731
+    out = []
+    for c in range(plain.shape[2]):
+        a, n = plain[..., c], gap[..., c]
+        sky = None if dark is None else float(np.median(a[dark]))
+        air = _undone(a, f, back, trust, read)
+        more = _undone(a, f, gain, trust, read, LENS, sky) - air
+        noise = _undone(n, f, gain, trust, read, LENS) - _undone(n, f, back, trust, read)
+        x = air + more * np.clip(1 - DOUBT * even(noise) / np.maximum(even(more), 1e-12), 0, 1)
+        out.append(x if sky is None else np.maximum(x, sky))
+    return np.stack(out, 2)
 
 
 def _one_place(a: np.ndarray) -> tuple[np.ndarray, list]:
@@ -261,9 +306,9 @@ def _one_place(a: np.ndarray) -> tuple[np.ndarray, list]:
     return out, off
 
 
-def together(load, many: int, bayer: np.ndarray | None = None, scale: int = 1, best: float = 1., cut: float | None = None, patch: int = 40, strength: float = 1., threads: int = 4, say=None, entire: bool = False) -> Moon:
+def together(load, many: int, bayer: np.ndarray | None = None, scale: int = 1, best: float = 1., cut: float | None = None, patch: int = 40, strength: float = 1., lens: float = 1., threads: int = 4, say=None, entire: bool = False) -> Moon:
     """load(i) → (h, w, 色) float32。bayer：(2, 2) の色の番号（0 赤・1 緑・2 青）。best：はっきり写った順に、使うコマの割合。
-    cut：望遠鏡の限界の細かさ（コマの 1 px あたりの波の数。ちょうど写しきる組み合わせで .5。分からなければ None）。strength：ぼけを戻す強さ（0 で戻さない）。entire：黒い空も切り落とさない"""
+    cut：望遠鏡の限界の細かさ（コマの 1 px あたりの波の数。ちょうど写しきる組み合わせで .5。分からなければ None）。strength：空気のぼけを戻す強さ（0 で何も戻さない）。lens：望遠鏡のぼけを戻す強さ（0 で、空気のぼけだけ）。entire：黒い空も切り落とさない"""
     say = say or (lambda t: None)
     if many < 8:
         raise MoonError("8 コマ以上いります（何百コマもあると、よく戻ります）")
@@ -389,7 +434,7 @@ def together(load, many: int, bayer: np.ndarray | None = None, scale: int = 1, b
         Z = np.abs(FT.rfft2((g - g.mean()) * win)) ** 2
         P = FT.rfft2(small._cut(flat)) * small.R.conj()
         return num, den, inside, Y, around(Z), float(np.median(Z[calm] / tame[calm])) / LOG2, tiles(P.real), tiles(P.imag), float(np.sqrt(np.mean((u - u.mean()) ** 2 + (v - v.mean()) ** 2))), like
-    half = 2 if scale > 1 else 1                                         # 細かい画素では、半分ずつ重ねた 2 枚の一致から、本物の細かさを測る
+    half = 2                                                             # 半分ずつ別に重ねた 2 枚の一致から、本物の細かさを確かめる
     num, den = np.zeros((half, H, W, colours)), np.zeros((half, H, W, colours), np.float32)
     Y1, Y2, total, floor, real, real2, imag, imag2, warp = 0, 0, 0, 0, 0, 0, 0, 0, []
     done = 0
@@ -401,16 +446,18 @@ def together(load, many: int, bayer: np.ndarray | None = None, scale: int = 1, b
         warp.append(d)
         done += 1
     N = done
-    fine = None
-    if scale > 1:
-        a, b = (np.float32((num[q] / np.maximum(den[q], 1e-6)).mean(2)) for q in range(2))
-        bad = (den.min((0, 3)) < 1e-3)
-        a[bad], b[bad] = 0, 0
-        fine = _alike(a, b, scale, per)
-        if guess:                                                        # 限界を教わっていない時は、2 枚が一致した所まで
-            more = np.flatnonzero(fine > .3)
-            cut = float(np.clip(more[-1] / per * 1.15 if len(more) else .5, .5, .5 * scale))
-        num, den = num.sum(0, keepdims=True), den.sum(0, keepdims=True)
+    a, b = (np.float32((num[q] / np.maximum(den[q], 1e-6)).mean(2)) for q in range(2))
+    bad = den.min((0, 3)) < 1e-3
+    a[bad], b[bad] = 0, 0
+    fine = _alike(a, b, scale, per)
+    if scale > 1 and guess:                                              # 限界を教わっていない時は、2 枚が一致した所まで
+        more = np.flatnonzero(fine > .3)
+        cut = float(np.clip(more[-1] / per * 1.15 if len(more) else .5, .5, .5 * scale))
+    past = np.flatnonzero((fine < 2 * AGREE / (1 + AGREE)) & (np.arange(len(fine)) > 2))
+    agreed = float(min(past[0] / per if len(past) else cut, cut)) / cut
+    gap = np.float32((num[0] / np.maximum(den[0], 1e-6) - num[1] / np.maximum(den[1], 1e-6)) / 2)       # 重ねた絵の、本物の雑音の見本
+    gap[bad] = 0
+    num, den = num.sum(0, keepdims=True), den.sum(0, keepdims=True)
     num, den = num[0], den[0]
     lost = den < max(1e-3, .05 * float(den.max()))
     plain = np.float32(num / np.maximum(den, 1e-6))
@@ -432,7 +479,7 @@ def together(load, many: int, bayer: np.ndarray | None = None, scale: int = 1, b
     # 4. 戻す
     power = np.maximum(pair, 0)
     trust = power / (power + noise["mean"])
-    if fine is not None:                                                 # 1 コマの画素では写しきれない細かさまで
+    if scale > 1:                                                        # 1 コマの画素では写しきれない細かさまで
         f = np.arange(len(fine)) / per
         trust = fine
     trust[0] = 1
@@ -449,11 +496,11 @@ def together(load, many: int, bayer: np.ndarray | None = None, scale: int = 1, b
         plain, off = _one_place(plain)
     if strength > 0:
         read = float(scale) if raw or scale > 1 else 0.
-        shown = np.stack([_undone(plain[..., c], f / scale, back ** strength, trust, read) for c in range(colours)], 2)
+        shown = _finish(plain, gap, f / scale, f / cut, back ** strength, trust, read, lens, scale / cut)
     else:
         shown = plain.copy()
     a = load(top)
-    return Moon(shown, plain, a, N, many, rough, shake, reach / cut, float(np.median(warp)), [int(i) for i in np.setdiff1d(np.arange(many), good)], top, off), dict(f=f, sf=sf, vary=vary, pair=pair, total=total, noise=noise, count=count, back=back, trust=trust)
+    return Moon(shown, plain, a, N, many, rough, shake, reach / cut, float(np.median(warp)), agreed, [int(i) for i in np.setdiff1d(np.arange(many), good)], top, off), dict(plain=plain, gap=gap, u=f / cut, read=float(scale) if raw or scale > 1 else 0., f=f, sf=sf, vary=vary, pair=pair, total=total, noise=noise, count=count, back=back, trust=trust)
 
 
 def _alike(a: np.ndarray, b: np.ndarray, scale: int, per: int) -> np.ndarray:

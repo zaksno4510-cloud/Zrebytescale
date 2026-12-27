@@ -119,6 +119,38 @@ def jupiter(n: int = 512, seed: int = 0, size: float = .36) -> np.ndarray:
     return np.float32(np.clip(a * soft, 0, 1))
 
 
+def saturn(h: int = 400, w: int = 640, seed: int = 0, globe: float = 98., tilt: float = 12., turn: float = 7.) -> np.ndarray:
+    """自作の輪のある惑星（0〜1）。輪の細いすき間・濃さの違う輪・玉と輪の影・縞。globe：玉の半径（px）"""
+    r = np.random.default_rng(seed)
+    k = 3                                                                # 細かく描いて、縮める
+    y, x = np.mgrid[:h * k, :w * k].astype(np.float32)
+    y, x = (y - (h * k - 1) / 2) / (globe * k), (x - (w * k - 1) / 2) / (globe * k)
+    c, s = np.cos(np.deg2rad(turn)), np.sin(np.deg2rad(turn))
+    x, y = c * x + s * y, -s * x + c * y
+    b = np.sin(np.deg2rad(tilt))
+    flat = .92
+    rad = np.hypot(x, y / flat)
+    z = np.sqrt(np.clip(1 - rad ** 2, 0, 1))
+    lat = y / flat * np.cos(np.deg2rad(tilt)) + z * b
+    ball = .62 + .16 * np.exp(-((lat - .12) / .13) ** 2)
+    for at, wide, much in zip(np.linspace(-.85, .9, 11), r.uniform(.02, .06, 11), r.uniform(-.09, .05, 11)):
+        ball = ball + much * np.exp(-((lat - at) / wide) ** 2)
+    ball = ball * z ** .5
+    far = np.hypot(x, y / b)                                             # 輪の上の、中心からの遠さ
+    ring = np.zeros_like(far)
+    for a, e, much in ((1.24, 1.53, .13), (1.53, 1.70, .52), (1.70, 1.95, .74), (2.03, 2.21, .50), (2.225, 2.27, .44)):      # 暗い内輪・B 輪・すき間・A 輪・細いすき間
+        ring = np.where((far >= a) & (far < e), much, ring)
+    ring = ring * (1 + .05 * np.sin(far * 70) + .04 * np.sin(far * 31 + 1))
+    front = y > 0
+    shade = (rad < 1) & ~front
+    out = np.where(rad < 1, ball, 0)
+    cast = (rad < 1) & (np.abs(np.hypot(x, (y + .10) / b) - 1.75) < .2) & (y + .10 > 0)
+    out = np.where(cast, out * .45, out)                                 # 玉に落ちた、輪の影
+    dark = (np.hypot(x - .12, y / flat) < 1) & ~front                    # 輪に落ちた、玉の影
+    out = np.where((ring > 0) & ~shade & ~(dark & (rad >= 1)), np.where((far < 1.53) & (rad < 1), out * .75 + ring * .3, ring), out)
+    return np.float32(np.clip(cv2.resize(np.float32(out), (w, h), interpolation=cv2.INTER_AREA), 0, 1))
+
+
 def main() -> None:
     import argparse
     import sys

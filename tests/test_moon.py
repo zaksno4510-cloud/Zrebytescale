@@ -47,10 +47,31 @@ def stacked(v, **k):
 
 def test_closer_to_the_truth_than_one_frame_or_the_stack():
     v = film()
-    m = stacked(v)
+    m = stacked(v, lens=0.)
     one, plain, done = (lined(a[..., 0], v.truth) for a in (m.one, m.plain, m.picture))
     assert done < .6 * plain < plain and done < .5 * one
     assert m.used == 120 and not m.left and 2 <= m.rough <= 6 and m.warp > .3
+
+
+def test_undoing_the_telescope_comes_closer_to_the_real_thing():
+    v = film()
+    air, both = (stacked(v, lens=k).picture[..., 0] for k in (0., 1.))
+    assert lined(both, v.sharp) < .75 * lined(air, v.sharp)
+    sky = np.median(both[:12])                                           # 黒い空に、暗い輪を作らない
+    assert both.min() > sky - .003 and np.percentile(both, 99.9) < v.sharp.max() * 1.1
+
+
+def test_ringed_planet_gets_no_dark_halo():
+    s = V.saturn(320, 512, 3)
+    v = V.video(s, 100, 3., light=1500, seed=4, wide=2., nodes=4)
+    air, both = (M.together(lambda i: v.frames[i][..., None], 100, lens=k, entire=True)[0].picture[..., 0] for k in (0., 1.))
+    assert lined(both, v.sharp) < .8 * lined(air, v.sharp)
+    assert both.min() > np.median(both[:10]) - .003
+
+
+def test_two_halves_tell_how_fine_the_detail_is_proven():
+    good, few = (stacked(film(many=n)).agreed for n in (120, 16))
+    assert 0 < few < good <= 1
 
 
 def test_nothing_is_drawn_on_a_ball_without_marks():
@@ -81,8 +102,8 @@ def test_finer_grid_shows_what_coarse_pixels_hide():
     v = film(2.5, 160, 5)
     coarse = v.frames.reshape(160, 96, 2, 96, 2).mean((2, 4))
     get = lambda i: coarse[i][..., None]                                 # noqa: E731
-    two = M.together(get, 160, scale=2, cut=1.)[0].picture[..., 0]
-    one = M.together(get, 160, cut=1.)[0].picture[..., 0]
+    two = M.together(get, 160, scale=2, cut=1., lens=0.)[0].picture[..., 0]
+    one = M.together(get, 160, cut=1., lens=0.)[0].picture[..., 0]
     assert two.shape == (192, 192)
     assert lined(two, v.truth) < .95 * lined(cv2.resize(one, (192, 192), interpolation=cv2.INTER_CUBIC), v.truth)
 
@@ -94,7 +115,7 @@ def test_colour_camera_and_prism():
     for y in range(2):
         for x in range(2):
             f[:, y::2, x::2] = shifted[b[y, x]][:, y::2, x::2]
-    m, _ = M.together(lambda i: f[i][..., None], len(f), bayer=b)
+    m, _ = M.together(lambda i: f[i][..., None], len(f), bayer=b, lens=0.)
     assert m.picture.shape == (192, 192, 3)
     assert abs(m.off[0][1] + 1) < .15 and abs(m.off[1][1] - 2) < .15
     for c in range(3):
@@ -166,7 +187,7 @@ def test_planet_in_a_wide_dark_sky_is_followed():
     wide = np.float32(r.normal(0, .005, (120, 380, 500)))
     for f, a, (y, x) in zip(wide, v.frames, at):
         f[y:y + 192, x:x + 192] += a
-    m, _ = M.together(lambda i: wide[i][..., None], 120)
+    m, _ = M.together(lambda i: wide[i][..., None], 120, lens=0.)
     assert m.picture.shape[0] < 300 and m.picture.shape[1] < 300         # 惑星のまわりだけになる
     assert not m.left and lined(m.picture[..., 0], v.truth) < .65 * lined(m.plain[..., 0], v.truth)
     whole, _ = M.together(lambda i: wide[i][..., None], 120, entire=True)
