@@ -32,6 +32,10 @@ BEND = .03               # px：場所の中でのずれの違いがこれより
 SLIM = 2.                # px：星の太さがこれより細い写真は、画素が粗くて、回して揃えると細かさが壊れる
 TAIL = 2.                # ぼけの裾の形を、ほかの写真での値に近づける強さ
 WRONG = .3               # 同じ所で、この割合より多くの写真を捨てたら、見当の方を疑う
+FINE = 2                 # 星の形の、式からの食い違いを読む細かさ（1 px をいくつに分けるか）
+REACH = 20               # px：星の形の食い違いを読む、いちばん遠い所
+DIP = .6                 # 途中だけ消えている細かさは、写っている強さのこの倍までしか使わない
+OVER = 6                 # 星の形の表の細かさ（1 px をいくつに分けるか）
 MIDDLE = 9               # はじめの見当に使う写真の数
 
 
@@ -47,7 +51,7 @@ def moffat(fy, fx, shape) -> np.ndarray:
     a = fwhm / 2 / np.sqrt(2 ** (1 / beta) - 1)
     c, s = np.cos(turn), np.sin(turn)
     z = 2 * np.pi * a * np.sqrt((fx * c + fy * s) ** 2 * ratio + (fy * c - fx * s) ** 2 / ratio)
-    t = np.linspace(0, max(float(z.max()), 1e-3), 4096)
+    t = max(float(z.max()), 1e-3) * np.linspace(0, 1, 1500) ** 2         # 0 の近くほど曲がっているので、細かく
     with np.errstate(invalid="ignore", over="ignore"):
         v = 2 * (t / 2) ** (beta - 1) * kv(beta - 1, t) / gamma(beta - 1)
     v[0] = 1.
@@ -101,6 +105,10 @@ class Seen:
     tilt: tuple = (0., 0., 0.)       # 基準の空との、明るさの差（平らな面）
     off: float = np.nan              # px：星の場所の、合わせた後の残り
     why: str = ""                    # 使わなかった時の理由
+    bend: np.ndarray | None = None   # (10, 2)：レンズのゆがみ。基準の場所での 3 次の式で、move に足すずれ
+    real: np.ndarray | None = None   # (4, n, n)：ほんとうの星の形の、shape からの食い違い（1/FINE px ごと）。画面の場所での変わり方は _field の 4 項
+    sums: tuple | None = None        # real を、ほかの写真とまとめて解くための数（_real）
+    whole: float = 1.                # 食い違いまで入れた光の量（stars にはもう掛けてある）
     box: float = 1.                  # 光を受ける四角の大きさ（画素の間隔が 1。1 色だけを抜き出した写真では .5）
 
 
@@ -136,6 +144,15 @@ def _spots(a: np.ndarray, noise: float, width: float = 1.2, level: float = FIND)
     return np.column_stack([x[q], y[q], s[y[q], x[q]] * 4 * np.pi * width ** 2]).astype(np.float64)
 
 
+SIX = np.linalg.inv(np.vander(np.arange(-2., 4.), 6, increasing=True))
+
+
+def _between(t: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """並び -2…3 の 6 点から、t（0〜1）の所の値と傾きを作る重み（6 点を通る 5 次の式）"""
+    up = np.vander(t, 6, increasing=True)
+    return up @ SIX, np.column_stack([np.zeros(len(t)), up[:, :5] * np.arange(1, 6)]) @ SIX
+
+
 class _Stamp:
     """星のまわりの小さな切り抜きに、ぼけた点を当てはめる"""
 
@@ -148,22 +165,36 @@ class _Stamp:
         y, x = np.clip(y, 0, a.shape[0] - 1), np.clip(x, 0, a.shape[1] - 1)
         self.v, self.w = np.nan_to_num(a[y, x]).astype(np.float64), (inside & ~bad[y, x] & np.isfinite(a[y, x])).astype(np.float64)
         self.p = at[:, :2] - self.zero
-        self.fine = 3                                                    # 画素より細かい波まで（粗い画素の写真で要る）
-        self.N = N = FT.next_fast_len(2 * n)
-        f = np.fft.fftfreq(N * self.fine) * self.fine
-        self.fy, self.fx = f[:, None], f[None]
-        self.noise = noise
-        self.near = np.hypot(iy, ix)
+        self.N, self.noise, self.near, self.known = FT.next_fast_len(2 * n), noise, np.hypot(iy, ix), None
+        self.real = None                                                 # 式からの食い違い（まん中の値。1/FINE px ごと）
+
+    def table(self, shape) -> np.ndarray:
+        """明るさ 1 の星を、画素の 1/OVER の細かさで、まん中からのずれごとに並べた表（端はつながる）。粗い画素でも正しいよう、画素より細かい波まで入れる"""
+        if self.known is None or self.known[0] != shape:
+            N, many = self.N, 3 * self.N // 2                            # 1 px あたり 1.5 回までの波
+            fy, fx = np.arange(-many, many + 1) / N, np.arange(many + 1) / N
+            h = np.zeros((N * OVER, N * OVER // 2 + 1))
+            h[np.arange(-many, many + 1), :many + 1] = moffat(fy[:, None], fx[None], shape) * np.sinc(fy * self.box)[:, None] * np.sinc(fx * self.box)
+            T = FT.irfft2(h, (N * OVER, N * OVER)) * OVER ** 2
+            if self.real is not None:
+                a, c = N // 2 - 1, (len(self.real) - 1) / 2
+                n = np.float64([[FINE / OVER, 0, c - a * FINE], [0, FINE / OVER, c - a * FINE]])
+                E = cv2.warpAffine(np.float32(self.real), n, (2 * a * OVER + 1,) * 2, flags=cv2.INTER_CUBIC | cv2.WARP_INVERSE_MAP)
+                q = np.arange(-a * OVER, a * OVER + 1)
+                T[q[:, None], q[None]] += E
+            self.known = shape, T
+        return self.known[1]
 
     def model(self, shape, p):
         """明るさ 1 の星の切り抜きと、横・縦に動かした時の変わり方"""
-        h = moffat(self.fy, self.fx, shape) * np.sinc(self.fy * self.box) * np.sinc(self.fx * self.box) / self.N ** 2
-        q = np.arange(-self.half, self.half + 1)
-        ey = np.exp(2j * np.pi * self.fy[:, 0][None, None] * (q[None, :, None] - p[:, 1, None, None]))
-        ex = np.exp(2j * np.pi * self.fx[0][None, None] * (q[None, :, None] - p[:, 0, None, None]))
-        wy, wx = -2j * np.pi * self.fy[:, 0], -2j * np.pi * self.fx[0]
-        left, turned = ey @ h, ex.swapaxes(1, 2)
-        return (left @ turned).real, (left @ (wx[None, :, None] * turned)).real, ((ey * wy) @ h @ turned).real
+        T, q = self.table(shape), np.arange(-self.half, self.half + 1) * OVER
+        low = np.floor(-p * OVER)
+        (wx, vx), (wy, vy) = (_between(-p[:, i] * OVER - low[:, i]) for i in (0, 1))
+        around = np.arange(-2, 4)[None, :, None] + q
+        x, y = (np.mod(low[:, i, None, None].astype(int) + around, len(T)) for i in (0, 1))
+        v = T[y[:, :, :, None, None], x[:, None, None]]                  # (星, 6, 縦, 6, 横)
+        a, b = np.einsum("samcn,sc->samn", v, wx, optimize=True), np.einsum("samcn,sc->samn", v, vx, optimize=True)
+        return np.einsum("samn,sa->smn", a, wy), np.einsum("samn,sa->smn", b, -OVER * wy), np.einsum("samn,sa->smn", a, -OVER * vy)
 
     def fit(self, shape, turns: int = 4, bright: float = .0):
         """(明るさ, 誤差, 残り)。場所 self.p も詰める。bright：明るい所ほど、ぼけの形の違いの分だけ重みを下げる"""
@@ -261,12 +292,160 @@ def read(a: np.ndarray, full: float | None = None, guess: tuple | None = None, t
         half = want
     xy = np.rint(every[:, :2]).astype(int)
     at = every[~burnt[xy[:, 1], xy[:, 0]]][:MANY]
+    real, sums = _real(e, at, every, shape, sharp | bad, noise, box)
     st = _Stamp(e, at, max(3, min(half, int(np.ceil(1.3 * shape[0])) + 1)), sharp | bad, noise, box)
+    st.real = real
     f, err, r = st.fit(shape, 6, .01)
     xy = st.zero + st.p
     ok = (f > FIND * err) & (np.abs(st.p).max(1) < 1.9)
     stars = np.column_stack([xy, f, err])[ok]
-    return Seen(mesh, noise, stars[np.argsort(-stars[:, 2], kind="stable")], shape, box=box)
+    return Seen(mesh, noise, stars[np.argsort(-stars[:, 2], kind="stable")], shape, real=real, sums=sums, box=box)
+
+
+def _plain(m: np.ndarray, shape: tuple, half: int) -> np.ndarray:
+    """星の形の食い違いから、形ではない物を抜く：空の下駄（いちばん外の輪の値）と、星の場所のずれ（式の傾きと同じ形の分）"""
+    k = len(m) // 2
+    g = np.arange(-k, k + 1) / FINE
+    far, z = np.hypot(g[:, None], g[None]), np.zeros((1, 2))
+    st = _Stamp(np.zeros((9, 9)), np.array([[4., 4.]]), k // FINE, np.zeros((9, 9), bool), 1.)
+    P = np.zeros((len(g),) * 2)
+    for a in range(FINE):                                                # 式を 1/FINE px ごとに
+        for b in range(FINE):
+            v = st.model(shape, z - np.float64([[b, a]]) / FINE)[0][0]
+            P[a::FINE, b::FINE] = v[:len(P[a::FINE]), :len(P[0, b::FINE])]
+    m = m - np.median(m[(far > .8 * half) & (far <= half)])
+    m = m * np.clip((half + .5 - far) / max(.15 * half, 1), 0, 1)
+    gy, gx = np.gradient(P)
+    for d in (gx, gy):
+        m = m - d * (m * d).sum() / (d * d).sum()
+    return m
+
+
+def _real(e: np.ndarray, at: np.ndarray, every: np.ndarray, shape: tuple, bad: np.ndarray, noise: float, box: float) -> tuple:
+    """ほんとうの星の形は、式どおりではない（ピントのずれ・レンズのくせ・鏡の支え）。明るい星に残った食い違いを、星のまん中からの場所ごとに
+    平均して読む。星ごとに画素の区切りの場所が違うので、画素より細かく読める。返り値：この写真だけで読んだ形と、まとめて解くための数"""
+    half, wide = int(np.clip(np.ceil(3 * shape[0]), 5, REACH)), REACH * FINE
+    st = _Stamp(e, at, 3, bad, noise, box)
+    f, err, _ = st.fit(shape, 4, .01)
+    ok = (f > 25 * err) & (np.abs(st.p).max(1) < 1.5)
+    if ok.sum() < 8:
+        return None, None
+    at = np.column_stack([(st.zero + st.p)[ok], f[ok]])
+    st = _Stamp(e, at, half, bad, noise, box)
+    n, g = np.arange(len(at))[:, None, None], np.arange(-half * FINE, half * FINE + 1) / FINE        # g：読む場所（星のまん中からの px）
+    edge = np.clip((half + .5 - np.hypot(g[:, None], g[None])) / max(.15 * half, 1), 0, 1)
+    pad = [((REACH - half) * FINE,) * 2] * 2                             # どの写真でも同じ大きさの絵にする
+    away = every[:, None, :2] - at[None, :, :2]
+    near = [(a, b) for a, b in np.argwhere((np.abs(away).max(2) < 1.5 * half) & (np.hypot(*np.moveaxis(away, 2, 0)) > 1.5)) if every[a, 2] > .003 * at[b, 2]]
+    true = True
+    for turn in range(3):                                                # 食い違いを入れると、星の場所と明るさも正しくなる。それで読み直す
+        f, _, r = st.fit(shape, 4, .01)
+        f = np.maximum(f, 1e-9)
+        q = [np.rint(g[None] + st.p[:, i, None]) for i in (0, 1)]
+        dx, dy = (np.exp(-.5 * ((q[i] - st.p[:, i, None] - g[None]) * 2 * FINE) ** 2) for i in (0, 1))
+        ix, iy = (np.clip(v.astype(int) + half, 0, 2 * half) for v in q)
+        v = r[n, iy[:, :, None], ix[:, None, :]] / f[:, None, None]
+        u = st.w[n, iy[:, :, None], ix[:, None, :]] * dy[:, :, None] * dx[:, None, :] / ((noise / f) ** 2 + .01 ** 2 / (1 + shape[0]) ** 4)[:, None, None]
+        for a, b in near:                                                # となりの星の近くの画素は使わない
+            u[b] *= np.hypot(g[None] - away[a, b, 0], g[:, None] - away[a, b, 1]) > 1.2 * shape[0]
+        first, m = u, np.zeros(v.shape[1:])
+        for _ in range(4):
+            m = (u * v).sum(0) / np.maximum(u.sum(0), 1e-12)
+            off = np.abs(v - m)
+            u = first * np.clip(1 - (off / (6 * 1.4826 * np.median(off, axis=0) + 1e-5)) ** 2, 0, 1) ** 2
+        if turn == 0:                                                    # 半分の星で読んだ形が、残りの半分にも当てはまるか
+            half_ = [(u[j::2] * v[j::2]).sum(0) / np.maximum(u[j::2].sum(0), 1e-12) for j in (0, 1)]
+            before = (u * v * v).sum((1, 2))
+            after = np.array([(u[j] * (v[j] - half_[1 - j % 2]) ** 2).sum() for j in range(len(v))])
+            true = np.mean(after < before) >= .75 and np.median(after / np.maximum(before, 1e-12)) < .97
+        if turn < 2:
+            m = np.pad(m, pad)
+            st.real = _plain(m if st.real is None else m + st.real, shape, half)
+            st.known = None
+    v = v + st.real[pad[0][0]:2 * wide + 1 - pad[0][0], pad[0][0]:2 * wide + 1 - pad[0][0]]
+    X = _field(st.zero + st.p, e.shape)
+    H, G = np.einsum("syx,sa,sb->yxab", u, X, X, optimize=True), np.einsum("syx,sa,syx->yxa", u, X, v, optimize=True)
+    sums = [np.float32(np.pad(b * (edge.reshape(*edge.shape, *[1] * (b.ndim - 2)) > 0), pad + [(0, 0)] * (b.ndim - 2))) for b in (H, G, (u * v * v).sum(0), (u > .05 * first.max(0)).sum(0))]
+    return st.real if true else None, tuple(sums)
+
+
+def _field(p: np.ndarray, size) -> np.ndarray:
+    """星の形の、画面の場所での変わり方：(1, 横, 縦, まん中からの遠さの二乗)。size：(縦, 横)"""
+    q = 2 * (np.atleast_2d(p) - (np.float64(size[::-1]) - 1) / 2) / max(size)
+    return np.column_stack([np.ones(len(q)), q, (q ** 2).sum(1)])
+
+
+def _share(seen: list[Seen]) -> None:
+    """星の形の食い違いを、全部の写真の星から 1 度に解く。場所での変わり方はレンズのくせなので、どの写真でも同じとみなす。
+    まん中の値は、写真ごと。確かでない所は、式のままに近づける"""
+    have = [s for s in seen if s.sums is not None]
+    if not have:
+        return
+    if np.mean([s.real is not None for s in have]) < .5:                 # 半分以上の写真で確かでなければ、どれにも使わない
+        for s in have:
+            s.real, s.sums = None, None
+        return
+    big = np.float64
+    left, right, freedom, rest = 0., 0., 0., 0.
+    for s in have:                                                       # 写真ごとの「まん中の値」を消した残りを足す
+        H, G, yy, n = (big(v) for v in s.sums)
+        top = np.maximum(H[..., 0, 0], 1e-9)
+        left = left + H[..., 1:, 1:] - H[..., 1:, :1] * H[..., :1, 1:] / top[..., None, None]
+        right = right + G[..., 1:] - H[..., 1:, 0] * (G[..., 0] / top)[..., None]
+        rest, freedom = rest + yy - G[..., 0] ** 2 / top, freedom + np.maximum(n - 1, 0)
+    size = np.trace(left, axis1=2, axis2=3)[..., None, None] / 3
+    inv = np.linalg.inv(left + np.eye(3) * (1e-3 * size + 1e-9))
+    B = np.einsum("yxab,yxb->yxa", inv, right)
+    var = np.maximum(rest - (B * right).sum(-1), 0) / np.maximum(freedom - 3, 1)
+    wide = float(np.median([s.shape[0] for s in have]))
+    mean = lambda a: cv2.GaussianBlur(np.float32(a), (0, 0), .4 * wide * FINE)                       # noqa: E731
+
+    def calm(v, err2):
+        """雑音に埋もれた所を弱める"""
+        sure = mean(v * v) / np.maximum(mean(err2), 1e-14)
+        return v * np.clip((sure - 3) / 3, 0, 1) * np.clip(1 - 1 / np.maximum(sure, 1), 0, 1)
+    slope = [calm(B[..., i], var * inv[..., i, i]) for i in range(3)]
+    if min(float(np.median(s.sums[3][s.sums[3] > 0])) if (s.sums[3] > 0).any() else 0 for s in have) * len(have) < 30:
+        slope = [np.zeros_like(slope[0])] * 3
+    own = []
+    for s in have:
+        H, G, _, _ = s.sums
+        top = np.maximum(big(H[..., 0, 0]), 1e-9)
+        own.append(((G[..., 0] - sum(H[..., 0, i + 1] * slope[i] for i in range(3))) / top, var / top))
+    w = sum(1 / (e + 1e-12) for _, e in own)
+    middle = sum(v / (e + 1e-12) for v, e in own) / w
+    base = calm(middle, 1 / w)
+    for s, (v, e) in zip(have, own):
+        half = int(np.clip(np.ceil(3 * s.shape[0]), 5, REACH))
+        s.real, s.sums = np.stack([_plain(m, s.shape, half) if m.any() else m for m in (base + calm(v - middle, e), *slope)]), None
+        s.whole = 1 + float(s.real[0].sum()) / FINE ** 2
+        s.stars[:, 2:] *= s.whole
+
+
+def _cubic(p: np.ndarray, size) -> np.ndarray:
+    """場所の 3 次までの式の、10 個の項。size：(縦, 横)"""
+    x, y = (2 * (p - (np.float64(size[::-1]) - 1) / 2) / max(size)).T
+    return np.column_stack([np.ones_like(x), x, y, x * x, x * y, y * y, x ** 3, x * x * y, x * y * y, y ** 3])
+
+
+def _bend(p: np.ndarray, r: np.ndarray, w: np.ndarray, size) -> np.ndarray | None:
+    """合わせた後に残ったずれ r の、なだらかな曲がり。読むのに使わなかった星でも残りが減る時だけ"""
+    if len(p) < 40:
+        return None
+    A = _cubic(p, size)
+
+    def fit(on):
+        u = w[on]
+        for _ in range(5):
+            H = A[on].T @ (A[on] * u[:, None])
+            c = np.linalg.solve(H + np.eye(10) * 1e-4 * np.trace(H), A[on].T @ (r[on] * u[:, None]))
+            e = np.linalg.norm(r[on] - A[on] @ c, axis=1) * np.sqrt(w[on])
+            u = w[on] / (1 + (e / (3 * np.median(e) + 1e-9)) ** 2) ** 2
+        return c
+    part = np.arange(len(p)) % 5
+    left = np.concatenate([np.linalg.norm(r[part == i] - A[part == i] @ fit(part != i), axis=1) * np.sqrt(w[part == i]) for i in range(5)])
+    before = np.concatenate([np.linalg.norm(r[part == i], axis=1) * np.sqrt(w[part == i]) for i in range(5)])
+    return fit(np.ones(len(p), bool)) if np.median(left) < .85 * np.median(before) else None
 
 
 # ---- 合わせる
@@ -370,7 +549,7 @@ def match(ref: np.ndarray, got: np.ndarray, wide: float) -> tuple[np.ndarray, np
     return M, i, j
 
 
-def together(seen: list[Seen], at: int) -> np.ndarray:
+def together(seen: list[Seen], at: int, size: tuple) -> np.ndarray:
     """全部の写真を合わせる。返り値：基準の座標での、星の場所（何枚もの平均）と明るさ (x, y, 明るさ)"""
     ref = seen[at]
     base = ref.stars.copy()
@@ -395,18 +574,21 @@ def together(seen: list[Seen], at: int) -> np.ndarray:
             M = s.move
             for _ in range(4):
                 r = np.linalg.norm(where[i] @ M[:, :2].T + M[:, 2] - q[:, :2], axis=1)
-                size = 1.5 * np.median(r / err) + 1e-6
-                M = _affine(where[i], q[:, :2], w / (1 + (r / err / (2 * size)) ** 2) ** 2, free) if len(i) >= 3 else np.column_stack([np.eye(2), (q[:, :2] - where[i]).mean(0)])
+                loose = 1.5 * np.median(r / err) + 1e-6
+                M = _affine(where[i], q[:, :2], w / (1 + (r / err / (2 * loose)) ** 2) ** 2, free) if len(i) >= 3 else np.column_stack([np.eye(2), (q[:, :2] - where[i]).mean(0)])
             if n == at and turn < 2:
                 M = np.eye(2, 3)
             s.move = M
             r = q[:, :2] - (where[i] @ M[:, :2].T + M[:, 2])
+            s.bend = _bend(where[i], r, w, size) if turn else None
+            curve = 0. if s.bend is None else _cubic(where[i], size) @ s.bend
+            r = r - curve
             strong = q[:, 2] > 20 * q[:, 3]
             s.off = float(np.sqrt(np.median((r[strong if strong.any() else slice(None)] ** 2).sum(1)) / 1.386)) if len(r) else np.nan
             ratio = q[:, 2] / light[i]
             top = np.argsort(q[:, 3] / q[:, 2])[:40]
             s.clear = float(np.median(ratio[top]))
-            back = (q[:, :2] - M[:, 2]) @ np.linalg.inv(M[:, :2]).T
+            back = (q[:, :2] - curve - M[:, 2]) @ np.linalg.inv(M[:, :2]).T
             ok = np.linalg.norm(r, axis=1) < max(5 * s.off, .3)
             np.add.at(add, i[ok], back[ok] * w[ok, None])
             np.add.at(much, i[ok], w[ok])
@@ -417,6 +599,13 @@ def together(seen: list[Seen], at: int) -> np.ndarray:
         light = np.array([np.median(v) if v else o for v, o in zip(lit, light)])
         c = seen[at].move                                                # 基準の写真の座標に戻す
         where = where @ c[:, :2].T + c[:, 2]
+        if seen[at].bend is not None:                                    # 基準の写真は、曲げない（ほかの写真の曲がりを、その分変える）
+            A = _cubic(where, size)
+            for s in seen:
+                if s.move is not None and s is not seen[at]:
+                    s.bend = (0. if s.bend is None else s.bend) - seen[at].bend @ s.move[:, :2].T
+            where = where + A @ seen[at].bend
+            seen[at].bend = None
         inv = np.linalg.inv(np.vstack([c, [0, 0, 1]]))
         for s in seen:
             if s.move is not None:
@@ -511,6 +700,16 @@ class _Waves:
         P[:, np.abs(np.abs(fx) - self.k / 2) < 1e-6] = 0
         return self.split(np.float32(P / self.A))
 
+    def stamp(self, v: np.ndarray, J: np.ndarray) -> np.ndarray:
+        """星の形の小さな絵 v（1/FINE px ごと）を、波で。J：この写真の向き → v の向き"""
+        c = (len(v) - 1) / 2
+        if np.abs(J - np.eye(2)).max() > 1e-4:
+            v = cv2.warpAffine(np.float32(v), np.column_stack([J, [c, c] - J @ [c, c]]), v.shape[::-1], flags=cv2.INTER_CUBIC | cv2.WARP_INVERSE_MAP) * abs(np.linalg.det(J))
+        q = (np.arange(len(v)) - c) / FINE
+        fy, fx = np.fft.fftfreq(self.n * self.k) * self.k, np.fft.fftfreq(self.m * self.k) * self.k
+        ey, ex = (np.complex64(np.exp(-2j * np.pi * f[:, None] * q[None])) * np.float32(np.abs(f) < min(FINE, self.k) / 2 - 1e-6)[:, None] for f in (fy, fx))
+        return self.split((ey @ np.float32(v) @ ex.T) / (FINE ** 2 * self.A))
+
     def move(self, d: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         r = .5 / self.k - .5
         return np.complex64(np.exp(-2j * np.pi * self.uy * (d[1] + r))), np.complex64(np.exp(-2j * np.pi * self.ux * (d[0] + r)))
@@ -568,13 +767,21 @@ def _grain(w: _Waves, G: np.ndarray, noise: np.ndarray) -> float:
 
 
 def finest(w: _Waves, noise: np.ndarray, said: np.ndarray, keep: float = KEEP) -> float:
-    """仕上げのぼけの太さ：点の見つけやすさを keep より落とさない、いちばん細い物"""
+    """仕上げのぼけの太さ：点の見つけやすさを keep より落とさず、途中だけ消えた細かさを持ち上げなくて済む、いちばん細い物。
+    ピントのずれた写真では、途中の細かさだけがほとんど写っていない。そこを無理に戻すと、ぼけのわずかな読み違いが、星のまわりの波や、無い星になる"""
     best = np.sqrt(float(said.sum()) * w.A ** 2 / (w.n * w.m))           # 点の明るさ 1 あたりの、いちばん良い「雑音の何倍」
+    fy, fx = np.fft.fftfreq(w.n * w.k) * w.k, np.fft.fftfreq(w.m * w.k) * w.k
+    far = np.int32(np.hypot(fy[:, None], fx[None]) * 50)                 # 細かさを .02 ごとに分けて、写っている強さの平均を見る
+    seen = np.sqrt(np.bincount(far.ravel(), w.join(said).ravel()) / np.maximum(np.bincount(far.ravel()), 1))
+    mid = (np.arange(len(seen)) + .5) / 50
+    seen = np.maximum(seen / max(float(seen.max()), 1e-30), 1e-9)
+    dip = seen < .8 * np.maximum.accumulate(seen[::-1])[::-1]            # もっと細かい所より弱い＝途中だけが消えている
     out = None
     for f in np.geomspace(12, 2.1 / w.k, 90):
         s = f / 2.3548
         got = 1 / (2 * np.pi * s * s) / max(_grain(w, _round(w, f), noise), 1e-30)
-        if got >= keep * best:
+        G = np.exp(-2 * (np.pi * s * mid) ** 2)
+        if got >= keep * best and ((G < .02) | (G <= DIP * seen) | ~dip).all():
             out = f
         elif out is not None:
             break
@@ -678,6 +885,23 @@ def combine(load, seen: list[Seen], at: int, size: tuple, k: int = 2, fwhm: floa
         a, M, shape = _turned(seen[i], np.float32(a), size)
         return a - _plane(seen[i], *a.shape, size, M), M, shape
 
+    def form(i, M, shape):
+        """この写真の、場所ごとのぼけ（波で）。M：揃えた後の動き"""
+        s, P = seen[i], w.blur(shape, seen[i].box)
+        if s.real is None:
+            return lambda mid: P
+        J = s.move[:, :2] @ np.linalg.inv(M[:, :2])                      # 揃えた後の向き → 元の写真の向き
+        R = [w.stamp(v, J) for v in s.real]
+        whole = [float(v.sum()) / FINE ** 2 for v in s.real]             # 光の量は、どこでもちょうど 1 にする（ずれると、空の明るさが区画ごとに変わる）
+        P0, change = np.complex64((P + R[0]) / (1 + whole[0])), [np.complex64((q - v * (P + R[0]) / (1 + whole[0])) / (1 + whole[0])) for q, v in zip(R[1:], whole[1:])] if s.real[1:].any() else None
+
+        def here(mid):
+            if change is None:
+                return P0
+            f = np.float32(_field(s.move @ [*mid, 1], size)[0, 1:])
+            return P0 + sum(q * v for q, v in zip(change, f))
+        return here
+
     # 光の粒 1 つ分の数値。分からない時は、空の明るさと雑音から、いちばん大きい見込みを読む
     sky_ = {i: max(float(np.median(seen[i].mesh)), 0.) for i in use}
     grain = {i: gain or (min(seen[i].noise ** 2 / sky_[i], 1e3 * seen[i].noise) if sky_[i] > seen[i].noise else seen[i].noise) for i in use}
@@ -737,12 +961,15 @@ def combine(load, seen: list[Seen], at: int, size: tuple, k: int = 2, fwhm: floa
                 sums.update({t: _Sum(w) for t in again})
                 for number, i in enumerate(use):
                     a, M, shape = ready(i)
-                    s, P = seen[i], w.blur(shape, seen[i].box)
+                    s, P = seen[i], form(i, M, shape)
+                    J = M[:, :2] @ np.linalg.inv(s.move[:, :2])
 
                     def one(t):
                         cy, cx = corner[t]
                         mid = np.float64([cx + (m - 1) / 2, cy + (n - 1) / 2])
                         d = M @ [*mid, 1] - mid                          # noqa: B023
+                        if s.bend is not None:                           # noqa: B023
+                            d = d + J @ (_cubic(mid[None], size) @ s.bend)[0]           # noqa: B023
                         o = np.rint(d).astype(int)
                         y = _cut(a, cy + o[1], cx + o[0], n, m)          # noqa: B023
                         got = np.isfinite(y)
@@ -750,7 +977,7 @@ def combine(load, seen: list[Seen], at: int, size: tuple, k: int = 2, fwhm: floa
                         inner = got[y0 - cy:y1 - cy, x0 - cx:x1 - cx]
                         if inner.mean() < .3 and len(use) > 1:
                             return
-                        V = w.road(P, d - o, s.clear)                    # noqa: B023
+                        V = w.road(P(mid), d - o, s.clear)                    # noqa: B023
                         def odd_ones(g, slack, rate):
                             up = np.maximum(g - np.median(g), 0)
                             room_ = 5 * np.sqrt(s.noise ** 2 + up * grain[i]) + slack * _span(g) + rate * up       # noqa: B023
@@ -969,17 +1196,29 @@ def stack(load, many: int, k: int = 2, at: int | None = None, fwhm: float | None
         for i, s in enumerate(seen):
             if abs(np.log(max(s.shape[1] - 1.2, .1) / max(tail - 1.2, .1))) > .15 and len(s.stars):
                 seen[i] = read(clean(i), full, (*s.shape[:1], tail, *s.shape[2:]), tail)
+    _share(seen)
     if max(len(s.stars) for s in seen) < 3:
         raise SkyError("星が 3 つ以上見つかりません（月や惑星は、まだこの命令では扱えません）")
+    chosen = at is not None
     if at is None:                                                       # 基準：点がいちばんよく見える写真
         usual = float(np.median([s.shape[0] for s in seen if len(s.stars)]))
-        at = max(range(many), key=lambda i: min(len(seen[i].stars), 200) ** .5 / (seen[i].noise * max(seen[i].shape[0], .8 * usual)) * (np.median(seen[i].stars[:20, 2]) if len(seen[i].stars) else 0))
+        worth = [min(len(s.stars), 200) ** .5 / (s.noise * max(s.shape[0], .8 * usual)) * (np.median(s.stars[:20, 2]) if len(s.stars) else 0) for s in seen]
+        at = int(np.argmax(worth))
     if len(seen[at].stars) < 3:
         raise SkyError(f"基準の写真（{at + 1} 枚目）に、星が 3 つ以上見つかりません")
-    together(seen, at)
+    together(seen, at, size)
     good = [i for i, s in enumerate(seen) if s.move is not None]
     if len(good) < .5 * many:
         raise SkyError(f"{many} 枚のうち {many - len(good)} 枚で、星の並びが基準の写真（{at + 1} 枚目）と合いません。はっきり写った星が少なすぎるか、違う空の写真が混じっています")
+    if not chosen:                                                       # 端の写真を基準にすると、重ならない所が広くなる。みんなの真ん中に近い写真に替える
+        c = np.float64([(size[1] - 1) / 2, (size[0] - 1) / 2, 1])
+        where = np.array([seen[i].move @ c for i in good])
+        far = np.abs(where - np.median(where, 0)) / size[::-1]
+        over = (1 - np.minimum(far, 1)).prod(1)
+        if over[good.index(at)] < over.max() - .02:
+            at = max((i for i, v in zip(good, over) if v >= over.max() - .02), key=lambda i: worth[i])
+            together(seen, at, size)
+            good = [i for i, s in enumerate(seen) if s.move is not None]
     usual = float(np.median([seen[i].shape[0] for i in good]))
     slim = usual < SLIM or bool(bayer)
     sure = _sure(seen, at) if slim else None                             # 星が 1〜2 画素に収まる写真：宇宙線と間違えないよう、確かな星だけで、ぼけを読み直す
@@ -988,7 +1227,8 @@ def stack(load, many: int, k: int = 2, at: int | None = None, fwhm: float | None
         with ThreadPoolExecutor(min(threads, 4)) as pool:
             for i, s in zip(odd, list(pool.map(lambda i: _again(clean(i), seen[i], full, 1., _there(sure, seen[i].move)), odd))):
                 seen[i] = s
-        together(seen, at)
+        _share(seen)
+        together(seen, at, size)
     level(seen, at, size)
     if bayer:
         return _colours(load, seen, at, size, k, fwhm, full, gain, threads, stars, say, bayer, sure)
@@ -999,6 +1239,7 @@ def stack(load, many: int, k: int = 2, at: int | None = None, fwhm: float | None
         else:                                                            # 色ごとに、ぼけ・明るさ・空を読み直す（場所の合わせ方は同じ）
             with ThreadPoolExecutor(min(threads, 4)) as pool:
                 mine = list(pool.map(lambda i: _again(np.float32(load(i))[..., c], seen[i], full), range(many)))            # noqa: B023
+            _share(mine)
             _lights(mine, at)
             level(mine, at, size)
         out.append(combine(lambda i: load(i)[..., c], mine, at, size, k, fwhm if fwhm or not out else out[0][4], full, scar, gain, threads,            # noqa: B023
@@ -1035,10 +1276,12 @@ def _colours(load, seen: list[Seen], at: int, size: tuple, k: int, fwhm, full, g
             s, (y, x) = seen[j // sets], where[j % sets]                 # noqa: B023
             move = None if s.move is None else np.column_stack([s.move[:, :2], s.move[:, 2] + [(.5 - x) / 2, (.5 - y) / 2]])
             q = _again(part(j), s, full, .5, _there(sure, move))         # noqa: B023
-            q.move, q.clear = move, s.clear
+            q.move, q.clear, q.bend = move, s.clear, s.bend
             return q
         with ThreadPoolExecutor(min(threads, 4)) as pool:
             mine = list(pool.map(again, range(many * sets)))
+        for y in range(sets):
+            _share(mine[y::sets])
         _lights(mine, at * sets)
         level(mine, at * sets, size)
         out.append(combine(part, mine, at * sets, size, 2, fwhm / 2 if fwhm else out[0][4] if out else None, full, None, gain, threads,
@@ -1077,7 +1320,7 @@ def _there(sure: np.ndarray | None, move: np.ndarray | None) -> np.ndarray | Non
 
 def _again(a, s: Seen, full, box: float = 1., sure: np.ndarray | None = None) -> Seen:
     q = read(a, full, None if sure is not None and len(sure) >= 3 else s.shape, box=box, sure=sure)
-    q.move, q.off, q.why = s.move, s.off, s.why
+    q.move, q.off, q.why, q.bend = s.move, s.off, s.why, s.bend
     if not len(q.stars):
         q.shape = s.shape
     return q
