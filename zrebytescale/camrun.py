@@ -16,6 +16,8 @@ from .moonrun import MoonError, gather
 
 OUT = ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"
 NOTE = "何コマも重ねて計算で直した、参考の絵です。証拠や鑑定には使えません。字や顔は、直す前のコマと見比べてください"      # 絵のファイルの説明に書く
+REDRAWN = "輪郭を描き直した、目で見るための絵です。字や番号の形が、元と変わっていることがあります。読み取りには使わず、直した絵と、直す前のコマを見てください"      # 描き直した方の絵に書く
+BESIDE = {"beside": "1コマ", "clear": "描き直し_見やすい版", "off": "合わない所"}      # となりに書く絵の、名前の後ろ
 MOST = 5                   # 枠を教わらない時に、何個まで直すか
 
 
@@ -50,12 +52,28 @@ def _source(items):
     return frame, len(all_), rate
 
 
+def _named(out: Path, j: int = 0) -> dict:
+    """書く絵の名前（j：何個目の物か。0 は、1 個だけの時）"""
+    name = out.with_name(f"{out.stem}_{j}{out.suffix}") if j else out
+    return {"out": name, **{k: name.with_name(f"{name.stem}_{v}{'.png' if k == 'off' else name.suffix}") for k, v in BESIDE.items()}}
+
+
+def _apart(items, out: Path) -> None:
+    """元の動画や連番の絵を、上書きしないか"""
+    mine = {p.resolve() for p in gather(items)}
+    if any(p.resolve() in mine for j in range(MOST + 1) for p in _named(out, j).values()):
+        raise CameraError("-o が元の動画か絵と同じです。別の名前にしてください")
+    if out.parent.resolve() in {Path(p).resolve() for p in items if Path(p).is_dir()}:
+        raise CameraError("-o は、元の連番のフォルダの外にしてください（次に走らせた時、できた絵が連番に混ざります）")
+
+
 def run(items, out, at: str | None = None, box=None, scale: int = 4, reach: int = 30, say=print) -> dict:
     began, out = time.monotonic(), Path(out)
     if out.suffix.lower() not in OUT:
         raise CameraError(f"-o は、{'・'.join(s[1:] for s in OUT)} のどれかの名前にしてください")
     if not 2 <= reach <= 300:
         raise CameraError("--reach は 2〜300 です")
+    _apart(items, out)
     frame, many, rate = _source(items)
     if many < 4:
         raise CameraError("4 コマ以上いります")
@@ -73,7 +91,8 @@ def run(items, out, at: str | None = None, box=None, scale: int = 4, reach: int 
     done, failed = [], []
     out.parent.mkdir(parents=True, exist_ok=True)
     for j, b in enumerate(boxes):
-        name = out if len(boxes) == 1 else out.with_name(f"{out.stem}_{j + 1}{out.suffix}")
+        named = _named(out, 0 if len(boxes) == 1 else j + 1)
+        name, beside, clear = named["out"], named["beside"], named["clear"]
         try:
             m = enlarge(frame, n, b, scale, reach, say)
         except CameraError as error:
@@ -81,16 +100,14 @@ def run(items, out, at: str | None = None, box=None, scale: int = 4, reach: int 
                 raise
             failed.append((b, str(error)))
             continue
-        beside = name.with_name(f"{name.stem}_1コマ{name.suffix}")
-        clear = name.with_name(f"{name.stem}_見やすい版{name.suffix}")
         _write(name, m.picture, NOTE)
         _write(beside, m.single)
-        _write(clear, seeing.easier(m.picture, m.scale), NOTE)
+        _write(clear, seeing.easier(m.picture, m.scale), REDRAWN)
         solid = m.sure > .5
         fits = proof.share(m.off_map[solid][None]) if solid.any() else 0.
         off = None
         if fits < .99:                                                   # 黒：合った所　白：雑音では説明できない食い違い
-            off = name.with_name(f"{name.stem}_合わない所.png")
+            off = named["off"]
             _write(off, np.clip(m.off_map / 2, 0, 1) * 255)
         done.append({"out": str(name), "beside": str(beside), "clear": str(clear), "off": str(off) if off else None, "box": list(m.box), "used": len(m.used), "blur": m.blur, "noise": round(m.noise, 1),
                      "worth": round(m.worth, 2), "still": m.told["still"], "curved": m.told["curved"], "solid": round(float(solid.mean()), 2), "fits": round(fits, 3)})
@@ -109,7 +126,7 @@ def tell(q: dict, scale: int) -> list[str]:
         out.append(f"  写っている細かさは、コマの画素のおよそ {q['worth']:.1f} 倍まで。新しい細かさは増えていません（雑音・ぼけ・圧縮の荒れを直しました）")
     else:
         out.append(f"  写っている細かさは、コマの画素のおよそ {q['worth']:.1f} 倍まで。{scale} 倍に広げても、それより細かい物は見えません")
-    out.append(f"  人が見るための、輪郭をはっきりさせた絵 → {q['clear']}（確かめる時は、はじめの絵と 1 コマの方を見てください）")
+    out.append(f"  人が見るための、輪郭を描き直した絵 → {q['clear']}（字や番号を読む時は、はじめの絵と 1 コマの方を見てください）")
     if q["solid"] < .97:
         out.append(f"  直したのは枠の {q['solid'] * 100:.0f} %。残りは、別の動きをしたか、形が変わったので、1 コマのままにしました")
     out.append(f"  もう一度ぼかして、元のコマと合った所：{q['fits'] * 100:.1f} %" + (f"　合わない所の地図 → {q['off']}" if q["off"] else ""))
@@ -140,7 +157,7 @@ def _box(text: str) -> tuple:
 
 def arguments(p) -> None:
     p.add_argument("items", type=Path, nargs="+", help="動画（mp4・avi・mov・mkv）か、連番のフォルダ")
-    p.add_argument("-o", "--out", type=Path, required=True, help="書く名前（png など）。そのまま広げた 1 コマと、輪郭をはっきりさせた「見やすい版」も、となりに書く")
+    p.add_argument("-o", "--out", type=Path, required=True, help="書く名前（png など）。そのまま広げた 1 コマと、輪郭を描き直した「見やすい版」も、となりに書く")
     p.add_argument("--at", help="どのコマを直すか。コマの番号（120）か秒（4.5s）。省くと、まん中")
     p.add_argument("--box", type=_box, help="直す物の枠：左,上,幅,高さ（画素）。省くと、動く物を自分で探す")
     p.add_argument("--scale", type=int, default=4, help="何倍に広げるか（2〜8、既定 4）")

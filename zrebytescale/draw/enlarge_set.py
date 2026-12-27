@@ -102,7 +102,12 @@ def shrink(arr: np.ndarray, size) -> np.ndarray:
     return np.clip(np.rint(np.dstack([rgb, alpha * 255])), 0, 255).astype(np.uint8)
 
 
+METHODS = "split", "mend", "layers", "drawn", "lanczos"
+
+
 def picture(arr: np.ndarray, k: float, method: str, style: str, thick: float = 0.0, ink: float = 1.0) -> np.ndarray:
+    if method not in METHODS:
+        raise ValueError(f"方式は {'・'.join(METHODS)} のどれかです：{method}")
     size = (int(round(arr.shape[1] * k)), int(round(arr.shape[0] * k)))
     if method in ("split", "mend"):
         f = over(size)

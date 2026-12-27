@@ -42,3 +42,19 @@ def test_camera_pictures_say_they_are_no_evidence(tmp_path, suffix):
     camrun._write(tmp_path / f"a{suffix}", np.full((8, 9, 3), 90.), camrun.NOTE)
     assert PF.read(tmp_path / f"a{suffix}")[0].shape == (8, 9, 4)
     assert suffix == ".bmp" or camrun.NOTE.encode() in (tmp_path / f"a{suffix}").read_bytes() or camrun.NOTE == Image.open(tmp_path / f"a{suffix}").text["Description"]
+
+
+def test_every_redrawn_picture_says_so():
+    """見やすい版・字の描き直し・見本で描いた絵は、絵のファイルの中に、描いた物だと書く"""
+    from zrebytescale import retype, sample
+    assert "読み取りには使わず" in camrun.REDRAWN and "描き直し" in camrun.BESIDE["clear"]
+    assert "人が教えた字" in retype.NOTE and "見本で描いた" in sample.NOTE
+
+
+def test_a_wrong_method_name_stops():
+    from zrebytescale.draw.enlarge_set import picture
+    from zrebytescale.stack import redraw
+    with pytest.raises(ValueError):
+        picture(np.zeros((8, 8, 4), np.uint8), 2, "drawm", "cel")
+    with pytest.raises(ValueError):
+        redraw(2, "spilt")

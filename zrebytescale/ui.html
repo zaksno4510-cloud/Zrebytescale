@@ -140,7 +140,7 @@ body.over main{box-shadow:inset 0 0 0 3px var(--main)}
 <table><tbody>
 <tr><th>対象物</th><td>指定しない場合は、最も大きい移動体を処理します。変更するには、映像上の青枠を選択するか、「対象物を指定」で囲みます。範囲が狭いほど短時間で終わります。</td></tr>
 <tr><th>参照フレーム数</th><td>前後それぞれの枚数です。通常は 30、動きの遅い対象は多め、形状が変化する対象は少なめを推奨します。</td></tr>
-<tr><th>視認性強調</th><td>輪郭と明るさを整えた、目視用の画像です。</td></tr>
+<tr><th>視認性強調</th><td>輪郭を描き直し、明るさを整えた、目視用の画像です。文字や番号の形が変わることがあるため、読み取りには「処理結果」と「処理前」をご使用ください。</td></tr>
 <tr><th>不一致マップ</th><td>処理結果が元の映像と一致しない部分を示します。</td></tr>
 <tr><th>判読時の注意</th><td>処理結果は参考画像です。証拠や鑑定には使用できません。写っていない文字や顔を作り出すことはありませんが、小さな文字は別の文字に見える場合があります。必ず処理前のフレームと見比べてください。保存した画像の説明欄にも、同じ注意が入ります（BMP を除く）。</td></tr>
 </tbody></table>
@@ -179,9 +179,10 @@ const chosen=()=>{const a=mine();if(u.tab==='stack')return a.filter(i=>!u.checke
 const busy=j=>j.state==='待機中'||j.state==='処理中';
 const atOf=i=>u.at[i.id]??Math.floor(i.many/2);
 const same=(a,b)=>String(a||'')===String(b||'');
-const jobOf=i=>{if(!i)return null;const J=[...S.jobs].reverse().filter(j=>j.tab===u.tab&&j.state==='完了'&&(u.tab==='stack'||j.made.some(m=>m.of===i.id))),b=u.box[i.id];if(u.tab==='camera')return J.find(j=>j.at===atOf(i)&&(!b||same(j.box,b)));return u.tab==='finish'?J.find(j=>!j.box||same(j.box,b)):J[0]};
+const made=j=>j.state==='完了'||j.state==='一部完了';
+const jobOf=i=>{if(!i)return null;const J=[...S.jobs].reverse().filter(j=>j.tab===u.tab&&made(j)&&(u.tab==='stack'||j.made.some(m=>m.of===i.id))),b=u.box[i.id];if(u.tab==='camera')return J.find(j=>j.at===atOf(i)&&(!b||same(j.box,b)));return u.tab==='finish'?J.find(j=>!j.box||same(j.box,b)):J[0]};
 const madeOf=i=>{const j=jobOf(i);if(!j)return null;let list=j.made.map((m,n)=>({...m,n}));if(u.tab==='finish')return{j,list:list.filter(m=>m.of===i.id&&!/\.json$/.test(m.name)).slice(0,1)};return{j,list:list.filter(m=>/\.(png|jpe?g|tiff?|fits|webp|bmp|tga)$/i.test(m.name))}};
-const label=(m,j)=>{const t=m.name.replace(/\.\w+$/,'');return /_(処理前|最良フレーム)(_\d+)?$/.test(t)?'処理前':/_(視認性強調|表示用)$/.test(t)?'視認性強調':/_不一致マップ$/.test(t)?'不一致マップ':/_合成のみ$/.test(t)?'合成のみ':'処理結果'};
+const label=(m,j)=>{const t=m.name.replace(/\.\w+$/,'');return /_(処理前|最良フレーム)(_\d+)?$/.test(t)?'処理前':/_(視認性強調_描き直し|表示用)$/.test(t)?'視認性強調':/_不一致マップ$/.test(t)?'不一致マップ':/_合成のみ$/.test(t)?'合成のみ':'処理結果'};
 
 // ── 見せる所 ──
 const src=(i,w)=>u.tab==='camera'?url('/api/frame',{i:i.id,n:atOf(i),...(w?{w}:{})}):url('/api/pic',{i:i.id,...(w?{w}:{})});
@@ -256,7 +257,7 @@ function bars(s){
  $('#views').hidden=!s.after||u.draw;$('#kinds').hidden=!s.after||u.draw||!s.opts||s.opts.length<2;
  seg('#views',[['cut','スライダー比較'],['two','並べて比較'],['after','処理後のみ']].slice(s.wide?1:0),v=>v===(s.wide&&u.view==='cut'?'after':u.view),v=>{u.view=v;keep();stage()});
  if(s.opts)seg('#kinds',s.opts.map(m=>[label(m),label(m)]),v=>v===label(s.m),v=>{u.kind=v;stage()});
- $('#care').hidden=u.tab!=='camera'||!s.after;
+ $('#care').hidden=u.tab!=='camera'||!s.after;if(s.m)$('#care').textContent=label(s.m)==='視認性強調'?'輪郭を描き直した画像です。文字や番号の読み取りには使用しないでください。':'参考画像です。証拠や鑑定には使用できません。';
  seg('#zooms',[[1,'全体表示'],[2,'200 %'],[4,'400 %']],v=>Math.abs(v-u.zoom)<.01,v=>zoomTo(v));
  const b=$('#boxB'),has=u.box[s.i.id];b.hidden=u.tab==='stack';b.setAttribute('aria-pressed',String(u.draw));b.textContent=u.draw?'範囲指定をやめる':has?'範囲指定を解除':u.tab==='camera'?'対象物を指定':'範囲を指定';
  if(u.tab==='camera'){const a=$('#at'),n=atOf(s.i);a.max=s.i.many-1;if(document.activeElement!==a||!sliding)a.value=n;$('#atT').textContent=`${n} / ${s.i.many-1}`}
@@ -303,8 +304,8 @@ function side(){
  if(run){const pct=run.total>1?Math.round(100*run.done/run.total):null;
   foot.append(el('div',{class:'msg st',role:'status'},el('b',{text:run.state==='待機中'?'待機中':'処理中'+(pct===null?'':`　${run.done} / ${run.total} 件`)}),`経過時間　${Math.round(run.seconds)} 秒`),el('progress',{max:100,value:pct??undefined,'aria-label':'進捗'}),el('button',{id:'go',type:'button',class:'btn run',text:'処理を中止',onclick:guard(()=>api('/api/stop',{job:run.id}).then(look))}));
  }else{
-  if(last){const s=last.state,ok=s==='完了';foot.append(el('div',{id:'said',role:'status',class:'msg '+(ok?'ok':s==='エラー'?'no':'st')},el('b',{text:ok?'処理が完了しました':s==='エラー'?'処理を完了できませんでした':'処理を中止しました'}),ok?`${last.into||(last.made[0]||{}).name}　（${last.seconds} 秒）`:s==='エラー'?last.said.map(tidy).join('\n'):''));
-   if(ok&&last.said.length)foot.append(el('details',{open:u.log,ontoggle:e=>u.log=e.target.open},el('summary',{text:'処理結果の詳細'}),el('div',{id:'log',text:last.said.map(tidy).join('\n')})))}
+  if(last){const s=last.state,ok=made(last),part=s==='一部完了';foot.append(el('div',{id:'said',role:'status',class:'msg '+(part?'st':ok?'ok':s==='エラー'?'no':'st')},el('b',{text:part?'一部のファイルを処理できませんでした':ok?'処理が完了しました':s==='エラー'?'処理を完了できませんでした':'処理を中止しました'}),ok?`${last.into||(last.made[0]||{}).name}　（${last.seconds} 秒）`:s==='エラー'?last.said.map(tidy).join('\n'):''));
+   if(ok&&last.said.length)foot.append(el('details',{open:u.log||part,ontoggle:e=>u.log=e.target.open},el('summary',{text:'処理結果の詳細'}),el('div',{id:'log',text:last.said.map(tidy).join('\n')})))}
   foot.append(el('button',{id:'go',type:'button',class:'btn main',text:n>1&&u.tab==='finish'?`一括処理を実行（${n} 件）`:u.tab==='stack'?`合成を実行（${chosen().reduce((a,q)=>a+q.many,0)} フレーム）`:'処理を実行',onclick:guard(start)}));
  }
  c.push(foot);A.replaceChildren(...c.filter(Boolean));A.scrollTop=top;if(was&&document.getElementById(was)){const e=document.getElementById(was);e.focus({preventScroll:true});if(e.type==='text')e.setSelectionRange(e.value.length,e.value.length)}
@@ -321,7 +322,7 @@ async function start(){
 // ── 下の一覧 ──
 let strip='';
 const last=i=>S.jobs.filter(j=>j.tab===u.tab&&j.items.includes(i.id)).at(-1);
-const face={完了:'ok',エラー:'no',処理中:'go',待機中:'go'};
+const face={完了:'ok',一部完了:'go',エラー:'no',処理中:'go',待機中:'go'};
 function list(){
  const a=mine(),f=$('#files_'),on=now(),T=u.tab;f.hidden=!a.length;
  const m=JSON.stringify([T,on&&on.id,a.map(i=>{const j=last(i);return[i.id,i.many,u.checked.has(i.id),u.checked.has('-'+i.id),j&&j.state,j&&!busy(j)&&j.seconds]})]);if(m===strip)return;strip=m;
@@ -376,7 +377,7 @@ let timer,mark='';
 async function look(){
  clearTimeout(timer);if(over)return;
  try{S=await api('/api/state');const J=S.jobs.map(j=>[j.id,j.state,j.done,j.said.length,busy(j)?Math.round(j.seconds):0]),m=JSON.stringify([J,S.items.map(i=>[i.id,i.many]),S.out]);
-  const done=S.jobs.filter(j=>j.state==='完了').at(-1);if(done&&done.id!==u.seenJob){u.seenJob=done.id;u.kind=null}
+  const done=S.jobs.filter(made).at(-1);if(done&&done.id!==u.seenJob){u.seenJob=done.id;u.kind=null}
   if(m!==mark){mark=m;const e=document.activeElement;if(e&&(e.type==='text'||e.type==='range'||e.tagName==='SELECT')&&$('#side').contains(e)&&live){stage();list()}else draw()}live=true}
  catch(e){if(live||S.items.length)say(e.message);console.error(e);mark='';live=false}
  timer=setTimeout(look,S.jobs.some(busy)?600:2500);

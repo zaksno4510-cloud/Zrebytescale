@@ -37,7 +37,7 @@ SKY = F.FITS + (".ser",)
 KINDS = {"finish": PICTURE, "camera": F.FILM + PICTURE, "stack": tuple(dict.fromkeys(PICTURE + SKY + F.FILM))}
 SHOWN = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".bmp": "image/bmp"}      # そのまま画面に出せる物
 METHODS = {"auto": "標準", "kirei": "イラスト補正", "kukkiri": "輪郭強調"}
-NAMES = (("一番よい1コマ", "最良フレーム"), ("見やすい版", "視認性強調"), ("合わない所", "不一致マップ"), ("重ねただけ", "合成のみ"), ("写真ごと", "画像別情報"), ("見る用", "表示用"), ("1コマ", "処理前"), ("_星.csv", "_恒星一覧.csv"))   # 命令の書く名前 → 画面での名前
+NAMES = (("一番よい1コマ", "最良フレーム"), ("描き直し_見やすい版", "視認性強調_描き直し"), ("合わない所", "不一致マップ"), ("重ねただけ", "合成のみ"), ("写真ごと", "画像別情報"), ("見る用", "表示用"), ("1コマ", "処理前"), ("_星.csv", "_恒星一覧.csv"))   # 命令の書く名前 → 画面での名前
 WORDS = NAMES + (                                                       # 命令の説明 → 画面での言い方
     (r"^(.*)　枠 ([\d,]+)　(\d+) コマから　レンズのぼけ ([\d.]+) px　雑音 ([\d.]+)", r"対象範囲：\2　使用フレーム：\3　推定ぼけ量：\4 px　ノイズ量：\5"),
     (r"^\s*写っている細かさは、コマの画素のおよそ ([\d.]+) 倍まで。", r"有効解像度：処理前の約 \1 倍。"),
@@ -80,6 +80,8 @@ MARK = "\x01"              # 命令の、途中の知らせ（結果と分ける
 MOST = 3000                # 一度に足せる絵の数
 TELL = 1 << 20             # 指示の大きさの上限（バイト）
 WIDE = 3840, 2160
+BIG = 1 << 30              # 画面から送れる絵 1 枚の、大きさの上限（バイト）。動画と FITS は、空き容量まで
+SPARE = 2 << 30            # 受け取った後も、残しておく空き容量（バイト）
 
 
 class UiError(ValueError):
@@ -230,6 +232,15 @@ class Desk:
             return f"{head}{self.count}"
 
     # ── 絵を足す ─────────────────────────────────────
+    def room_for(self, name: str, long: int) -> None:
+        """受け取ってよい大きさか（中身を受け取る前に見る）"""
+        if long <= 0:
+            raise UiError(f"{safe(name)}：ファイルが空です")
+        if Path(name).suffix.lower() in PICTURE and long > BIG:
+            raise UiError(f"{safe(name)}：画像のサイズが上限（{BIG >> 30} GB）を超えています")
+        if long > shutil.disk_usage(self.work).free - SPARE:
+            raise UiError(f"{safe(name)}：空き容量が足りません。「パスを指定」を使うと、コピーせずに読み込めます")
+
     def place(self, tab: str, group: str, name: str) -> Path:
         """画面から送られた絵の、置き場"""
         if tab not in KINDS:
@@ -539,7 +550,14 @@ class Desk:
                 job.state = "エラー"
                 job.said = job.said or job.logs[-6:] or [f"処理が異常終了しました（{code}）"]
                 return
+            if code and not job.into:                                    # 途中で終わった仕事の絵は、出来上がりとして残さない
+                job.state = "エラー"
+                job.said.append(f"処理が途中で終了したため、出力は保存していません（{code}）")
+                return
             self._keep(job, files)
+            if code:                                                     # まとめて処理：できた絵は 1 枚ずつ完成しているので残し、できなかった物があることを知らせる
+                job.state = "一部完了"
+                return
             job.done, job.state = job.total, "完了"
 
     @staticmethod
@@ -711,6 +729,7 @@ def served(desk: Desk, port: int = 0) -> tuple[ThreadingHTTPServer, str]:
             long = int(self.headers.get("Content-Length") or 0)
             if path == "/api/up":
                 try:
+                    desk.room_for(q["name"], long)
                     to = desk.place(q["tab"], q.get("g", ""), q["name"])
                 except UiError:
                     self.close_connection = True                          # 中身は受け取らない

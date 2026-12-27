@@ -76,27 +76,40 @@ def along(a: np.ndarray, s: float) -> np.ndarray:
     sure = np.sqrt((xx - yy) ** 2 + 4 * xy ** 2) / (xx + yy + 4)          # 向きのはっきりした所だけ（角や、模様の無い所はそのまま）
     X, Y = np.meshgrid(np.arange(a.shape[1], dtype=np.float32), np.arange(a.shape[0], dtype=np.float32))
     c, q = np.float32(np.cos(turn)), np.float32(np.sin(turn))
+    fine = lambda v: np.float32(np.rint(v * 1024) / 1024)                # noqa: E731    ずれを 1/1024 px にそろえる：絵のどの行にあっても、同じずれは同じ画素の混ぜ方になる（帯に分けても同じ）
     out, all_ = a.copy(), 1.
     for t in (.7, 1.4, 2.1, 2.8):
         v = float(np.exp(-(t / 1.4) ** 2 / 2))
         for d in (-t * s, t * s):
-            out += v * cv2.remap(a, X + np.float32(d) * c, Y + np.float32(d) * q, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101).reshape(a.shape)
+            out += v * cv2.remap(a, X + fine(d * c), Y + fine(d * q), cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101).reshape(a.shape)
             all_ += v
     return a + (out / all_ - a) * sure[..., None]
 
 
-def _parts(L, D, s, far=False):
-    """混ぜる材料：描き直しとの差と、二つの絵の締め具合（far：縁に沿ってならした差も）。s：k / 2（材料の細かさを、倍率に合わせる）"""
+def _firm(a, s, span=None):
+    """縁を残してならした 1 色の絵。span：絵ぜんたいの（いちばん暗い値, 明るい値）。
+    OpenCV の bilateralFilter は、渡した絵の明暗の幅から計算表を作る（4.x）。帯に分けた時も同じ表になるよう、ぜんたいの幅を下に 1 行足して教える"""
+    if span is None:
+        return cv2.bilateralFilter(a, 0, 20, 1.5 * s)
+    n = min(int(np.ceil(1.5 * 1.5 * s)) + 1, len(a) - 1)
+    more = cv2.copyMakeBorder(a, 0, n + 1, 0, 0, cv2.BORDER_REFLECT_101)
+    more[-1, 0], more[-1, 1:] = span
+    return cv2.bilateralFilter(more, 0, 20, 1.5 * s)[:len(a)]
+
+
+def _parts(L, D, s, far=False, span=None):
+    """混ぜる材料：描き直しとの差と、二つの絵の締め具合（far：縁に沿ってならした差も）。s：k / 2（材料の細かさを、倍率に合わせる）。span：色ごとの、L ぜんたいの明暗の幅"""
     return ([along(L, s) - L, along(D, s) - D] if far else []) + [D - L, L - _blur(L, .7 * s), L - _blur(L, 1.5 * s), D - _blur(D, .7 * s), D - _blur(D, 1.5 * s),
-            L - np.dstack([cv2.bilateralFilter(L[..., i], 0, 20, 1.5 * s) for i in range(L.shape[2])])]
+            L - np.dstack([_firm(L[..., i], s, span and span[i]) for i in range(L.shape[2])])]
 
 
 def _bands(L, D, s, far=False):
     """材料を、横長の帯に分けて作る：(帯の場所, 材料)。上下に余分を付けて作るので、継ぎ目は出ない"""
     e = int(8 * s) + 8
+    span = [(float(L[..., i].min()), float(L[..., i].max())) for i in range(L.shape[2])]
     for t in range(0, len(L), BAND):
         lo, b = max(t - e, 0), min(t + BAND, len(L))
-        yield slice(t, b), [q[t - lo:b - lo] for q in _parts(L[lo:b + e], D[lo:b + e], s, far)]
+        yield slice(t, b), [q[t - lo:b - lo] for q in _parts(L[lo:b + e], D[lo:b + e], s, far, span)]
 
 
 def _flat(a):

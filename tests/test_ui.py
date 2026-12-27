@@ -216,13 +216,13 @@ def test_copies_left_by_a_closed_window_are_swept(page, tmp_path):
 def test_names_and_words_for_work(page):
     room = page.desk.work / "r"
     room.mkdir()
-    for n in ("車.png", "車_1コマ.png", "車_見やすい版.png", "車_合わない所.png"):
+    for n in ("車.png", "車_1コマ.png", "車_描き直し_見やすい版.png", "車_合わない所.png"):
         (room / n).write_bytes(b"x")
     page.desk.out.mkdir(parents=True)
     (page.desk.out / "車.png").write_bytes(b"old")
     job = ui.Job("j", "camera", ["i1"], "車.png", ["camera"], room)
     page.desk._keep(job, sorted(room.iterdir()))
-    assert {m[0] for m in job.made} == {"車_2.png", "車_2_処理前.png", "車_2_視認性強調.png", "車_2_不一致マップ.png"}
+    assert {m[0] for m in job.made} == {"車_2.png", "車_2_処理前.png", "車_2_視認性強調_描き直し.png", "車_2_不一致マップ.png"}
     assert (page.desk.out / "車.png").read_bytes() == b"old"
     assert ui.formal("  もう一度ぼかして、元のコマと合った所：88.3 %　合わない所の地図 → a.png") == "元データとの整合率：88.3 %"
     assert ui.formal("車.png　枠 1,2,30,40　40 コマから　レンズのぼけ 0.6 px　雑音 3.4") == "対象範囲：1,2,30,40　使用フレーム：40　推定ぼけ量：0.6 px　ノイズ量：3.4"
@@ -236,6 +236,28 @@ def test_a_picture_enlarged_here_is_known_again(page, tmp_path):
     twice = page.job({"tab": "finish", "items": [i, j], "method": "auto", "scale": "2"})
     assert twice["state"] == "完了"
     assert ui.formal("もう大きくしてある絵が 1 枚ありました。元の絵から一度に大きくする方が、きれいです").startswith("拡大済みの画像が含まれています")
+
+
+def test_what_is_too_big_is_refused_before_it_is_taken(page, monkeypatch):
+    monkeypatch.setattr(ui, "BIG", 1000)
+    code, got = page.up("finish", "大.png", b"x" * 2000)
+    assert code == 400 and "上限" in got["error"] and not list((page.desk.work / "up").rglob("*.png"))
+    assert page.up("finish", "空.png", b"")[0] == 400
+    monkeypatch.setattr(ui, "SPARE", 1 << 60)
+    code, got = page.up("stack", "a.fits", b"x" * 2000)
+    assert code == 400 and "空き容量" in got["error"]
+
+
+@pytest.mark.parametrize("many", (1, 2))
+def test_a_job_that_ends_badly_is_not_called_done(page, monkeypatch, many):
+    """途中で落ちた仕事：1 枚なら、書きかけを残さずエラー。まとめてなら、できた絵だけを残して、そう言う"""
+    ids = [page.up("finish", f"{k}.png", png(drawn(k)))[1]["ids"][0] for k in range(many)]
+    was = ui.subprocess.Popen
+    code = "import sys, pathlib; d = pathlib.Path(sys.argv[1]); d.mkdir(parents=True, exist_ok=True); (d / '0.png').write_bytes(b'x'); print('folder: だめでした'); sys.exit(1)"
+    monkeypatch.setattr(ui.subprocess, "Popen", lambda a, **k: was([sys.executable, "-c", code, str(Path(a[-1]).with_suffix(""))], **k))
+    job = page.job({"tab": "finish", "items": ids, "method": "auto", "scale": "2"})
+    assert (job["state"], len(job["made"])) == (("エラー", 0) if many == 1 else ("一部完了", 1)), job
+    assert any("だめでした" in t for t in job["said"])
 
 
 def test_no_command_words_reach_the_screen():

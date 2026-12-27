@@ -104,14 +104,17 @@ def test_pieces_are_joined_to_the_same_picture():
     assert np.array_equal(AU.in_pieces(np.ascontiguousarray(tiny), 3, twice), twice(tiny, (90, 60)))
 
 
-def test_mixing_in_bands_is_the_same_as_at_once(monkeypatch):
+@pytest.mark.parametrize("s", (.5, 1., 3.))
+@pytest.mark.parametrize("far", (False, True))
+def test_mixing_in_bands_is_the_same_as_at_once(monkeypatch, far, s):
+    """帯に分けても、一度に作っても、同じ（OpenCV 4.x では、帯の明暗の幅や、行の番号で、答えが少し変わっていた）"""
     f, r = np.float32(small(cel())), np.random.default_rng(0)
     L, D = f + r.normal(0, 4, f.shape).astype(np.float32), f + r.normal(0, 9, f.shape).astype(np.float32)
-    for far in (False, True):
-        at_once = AU._parts(L, D, 1., far)
-        monkeypatch.setattr(AU, "BAND", 50)
-        for at, parts in AU._bands(L, D, 1., far):
-            assert max(np.abs(a[at] - b).max() for a, b in zip(at_once, parts)) < .01
+    at_once = AU._parts(L, D, s, far)
+    for band in (17, 50):
+        monkeypatch.setattr(AU, "BAND", band)
+        for at, parts in AU._bands(L, D, s, far):
+            assert max(np.abs(a[at] - b).max() for a, b in zip(at_once, parts)) < .002
 
 
 def test_less_free_memory_means_fewer_at_once(monkeypatch):

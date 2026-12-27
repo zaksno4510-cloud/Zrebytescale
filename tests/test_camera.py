@@ -225,7 +225,7 @@ def test_command(tmp_path, capsys):
     said = capsys.readouterr().out
     assert "16 コマから" in said and "倍まで" in said and "元のコマと合った所" in said
     assert np.abs(np.float32(cv2.imread(str(tmp_path / "o.png")))[..., ::-1] - done().picture).max() < 1
-    assert (tmp_path / "o_1コマ.png").exists() and (tmp_path / "o_見やすい版.png").exists()
+    assert (tmp_path / "o_1コマ.png").exists() and (tmp_path / "o_描き直し_見やすい版.png").exists()
 
 
 @pytest.mark.slow
@@ -241,3 +241,16 @@ def test_plain_words_when_it_cannot(tmp_path, capsys):
     assert main(["camera", str(tmp_path / "なし.mp4"), "-o", str(tmp_path / "o.png")]) == 2
     with pytest.raises(C.CameraError):
         C.enlarge(getter(s.frames), s.at, s.box, 9)
+
+
+def test_the_source_is_never_written_over(tmp_path, capsys):
+    (tmp_path / "d").mkdir()
+    for n in ("a.png", "b.png", "a_2.png", "a_3_1コマ.png"):
+        cv2.imwrite(str(tmp_path / "d" / n), np.zeros((40, 40, 3), np.uint8)) if n.isascii() else (tmp_path / "d" / n).write_bytes((tmp_path / "d" / "a.png").read_bytes())
+    was = {p: p.read_bytes() for p in (tmp_path / "d").iterdir()}
+    for out in ("a.png", "新しい.png", "../d/b.png"):
+        assert main(["camera", str(tmp_path / "d"), "-o", str(tmp_path / "d" / out)]) == 2
+        assert "-o" in capsys.readouterr().out
+    one = [str(p) for p in was]                                            # 絵を 1 枚ずつ渡した時：となりに書く絵や、2 個目・3 個目の物の絵とも、ぶつからない
+    assert main(["camera", *one, "-o", str(tmp_path / "d" / "a.png")]) == 2 and "同じです" in capsys.readouterr().out
+    assert {p: p.read_bytes() for p in (tmp_path / "d").iterdir()} == was
