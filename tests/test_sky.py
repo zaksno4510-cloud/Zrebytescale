@@ -269,3 +269,45 @@ def test_a_bent_lens_is_followed():
     got = _bend(p, true + r.normal(0, .03, p.shape), np.ones(150), (1000, 1000))
     assert np.abs(_cubic(p, (1000, 1000)) @ got - true).max() < .08
     assert _bend(p, r.normal(0, .03, p.shape), np.ones(150), (1000, 1000)) is None           # 曲がっていなければ、曲げない
+
+
+@pytest.mark.parametrize("colour", [False, True])
+def test_the_middle_of_a_burnt_star_is_not_hollow(colour):
+    """まん中が振り切れた星：裾から場所と明るさを読む。まん中が欠けず、まわりに暗い輪も、偽の星も出ない"""
+    full = 12000. if colour else 5000.
+    s = N.sky(144, stars=36, pairs=0, wide=False, seed=71, faint=3000., bright=900000.)
+    y, x = np.mgrid[:144, :144]
+    gain = np.float32([1., .8, .6])[np.where((y % 2 == 0) & (x % 2 == 0), 0, np.where((y % 2 == 1) & (x % 2 == 1), 2, 1))] if colour else 1.
+    photos = [np.float32(N.look(s, i, 71, fwhm=1.7 if colour else 3., rays=1, hot=0).photo * gain)[..., None] for i in range(9)]
+    d = stack(lambda i: photos[i], 9, 1, at=0, full=full, bayer="RGGB" if colour else None)
+    p = d.picture.mean(2) - np.median(d.picture)
+    near, j = cKDTree(d.stars[:, :2]).query(s.stars[:, :2])
+    apart = cKDTree(s.stars[:, :2]).query(s.stars[:, :2], 2)[0][:, 1]
+    r = [np.hypot(x - a, y - b) for a, b in s.stars[:, :2]]
+    hole = np.array([sum((a[..., 0] >= full) & (q < 5)).sum() for q in r for a in [photos[0]]])
+    burnt, clear = (hole > 0) & (apart > 10), (hole == 0) & (apart > 10) & (s.stars[:, 2] > 20000) & (near < 1)
+    assert burnt.sum() >= 2 and (near[burnt] < .12).all()
+    rate = d.stars[j, 2] / s.stars[:, 2]
+    assert np.abs(rate[burnt] / np.median(rate[clear]) - 1).max() < .25
+    for i in np.flatnonzero(burnt):
+        ring = p[(r[i] > 1.2 * d.fwhm) & (r[i] < 2.2 * d.fwhm)]
+        top = d.stars[j[i], 2] / (1.133 * d.fwhm ** 2)
+        assert p[r[i] < 1].mean() > .7 * top and ring.min() > -.01 * top
+    assert (cKDTree(s.stars[:, :2]).query(d.stars[:, :2])[0] > 1.5).sum() <= 1
+
+
+def test_each_colour_has_its_own_ceiling(tmp_path):
+    """緑だけ低い所で止まるカメラ。止まる高さが画素ごとに少し違っても読む。天井の無い写真では、何も言わない"""
+    r, items = np.random.default_rng(3), []
+    y, x = np.mgrid[:128, :128]
+    green = (y + x) % 2 == 0
+    for i in range(6):
+        a = 300 + r.normal(0, 8, (128, 128))
+        for u, v, f in zip(r.uniform(8, 120, 40), r.uniform(8, 120, 40), np.geomspace(2000, 3e6, 40)):
+            a += f / 9 * np.exp(-((x - u) ** 2 + (y - v) ** 2) / 4.5)
+        soft = np.where(green, np.minimum(a, 42000 * (1 + r.normal(0, .005, a.shape))), np.minimum(a, 65535))
+        F.write_fits(tmp_path / f"{i}.fits", np.float32(soft), {"BAYERPAT": "GRBG"})
+        F.write_fits(tmp_path / "無い" / f"{i}.fits", np.float32(300 + (a - 300) / 300), {"BAYERPAT": "GRBG"})
+    full = R._burnt([F.opened(tmp_path / f"{i}.fits") for i in range(6)], "GRBG")
+    assert np.all(np.abs(full[[0, 1], [0, 1]] / 40000 - 1) < .03) and np.all(full[[0, 1], [1, 0]] == 65535)
+    assert R._burnt([F.opened(tmp_path / "無い" / f"{i}.fits") for i in range(6)], "GRBG") is None

@@ -48,14 +48,45 @@ def _middle(items, what: str, size: tuple, less=0., mosaic: bool = False) -> np.
     return np.median(np.stack(pile), 0)
 
 
-def _burnt(p: F.Photos) -> float | None:
-    """振り切れた値：見出しにあればそれ。無ければ、同じ最大の値がいくつも並んでいる時"""
-    v = p.cards.get("SATURATE")
-    if isinstance(v, (int, float)) and v > 0:
-        return float(v)
-    a = p.at(0)
-    top = float(np.nanmax(a))
-    return top if (a == top).sum() >= 8 and top > np.nanmedian(a) + 100 * max(float(np.nanmedian(np.abs(a - np.nanmedian(a)))), 1e-9) else None
+def _burnt(photos: list, bayer: str | None = None) -> np.ndarray | None:
+    """振り切れた値。見出しにあればそれ。写真からも読む：明るい画素ほど少ないはずなのに、同じ高さにかたまって、その上が無い所が天井。
+
+    カラーカメラでは、天井の高さが色ごとに違うことがある。2×2 画素の並びの 1 つずつで読む。返り値：(2, 2)（1 つに決まらない所は inf）"""
+    said = photos[0].cards.get("SATURATE")
+    said = float(said) if isinstance(said, (int, float)) and said > 0 else np.inf
+    some = [photos[int(q)] for q in np.unique(np.rint(np.linspace(0, len(photos) - 1, min(len(photos), 8))))]
+    pile = [[] for _ in range(4)]
+    for p in some:
+        a = np.float32(p.at(0))
+        for q in range(4 if bayer else 1):
+            v = a[q // 2::2, q % 2::2].ravel() if bayer else a.ravel()
+            v = v[np.isfinite(v)]
+            m = float(np.median(v)) if v.size else 0.
+            pile[q].append(v[v > m + 100 * max(float(np.median(np.abs(v - m))), 1e-9)] if v.size else v)
+    tops = [_ceiling(np.concatenate(v), len(some)) if v else None for v in pile]
+    if not bayer:
+        tops = tops[:1] * 4
+    else:                                                                # ある色で数が足りなくても、カメラが出せるいちばん大きい値なら、振り切れている
+        v = np.concatenate([np.concatenate(v) for v in pile])
+        if v.size and (v == v.max()).sum() >= 8:
+            tops = [float(v.max()) if t is None else t for t in tops]
+    full = np.float32([min(said, np.inf if t is None else t) for t in tops]).reshape(2, 2)
+    return full if np.isfinite(full).any() else None
+
+
+def _ceiling(v: np.ndarray, many: int) -> float | None:
+    if len(v) < 8:
+        return None
+    v = np.sort(v)
+    if (v == v[-1]).sum() >= 8 + many // 2:                              # ぴったり同じ値で止まるカメラ
+        return float(v[-1])
+    for top in (v[-1], *np.quantile(v, [.99, .97, .95])):                # 画素ごとに少し違う高さで止まるカメラ。上に少しだけ、宇宙線などが残ることがある
+        near = v[(v > .92 * top) & (v <= top)]
+        c = float(np.median(near)) if near.size else top
+        here, under, above = ((v > .95 * c) & (v <= 1.05 * c)).sum(), ((v > .85 * c) & (v <= .95 * c)).sum(), (v > 1.05 * c).sum()
+        if here >= 8 + many // 2 and here > 2.5 * under and above < .1 * here:
+            return .95 * c
+    return None
 
 
 def _place(cards: dict, k: int) -> dict:
@@ -113,12 +144,13 @@ def run(items, out, k: int = 2, at: int | None = None, dark=None, flat=None, bia
     even = _middle(flat, "平らな写真", size, less, bool(bayer)) if flat else None
     if even is not None:
         even = np.where(even > .05, even, np.nan)
-    full = full or _burnt(photos[0])
+    full = np.full((2, 2), full, np.float32) if full else _burnt(photos, bayer)
+    top = None if full is None else np.tile(full, (size[0] // 2 + 1, size[1] // 2 + 1))[:size[0], :size[1], None]
 
     def load(i):
         p, j = all_[i]
         a = np.float32(p.at(j))
-        a = np.where(a >= full, np.nan, a) if full else a
+        a = np.where(a >= top, np.float32(np.inf), a) if top is not None else a             # 振り切れた画素は +inf（ただの空白とは分ける）
         a = a - black
         return np.float32(a / even if even is not None else a)
 
@@ -152,7 +184,7 @@ def run(items, out, k: int = 2, at: int | None = None, dark=None, flat=None, bia
             w.writerow([n, "はい" if on else "いいえ", len(s.stars), f"{s.shape[0]:.2f}", f"{s.noise:.4g}", f"{s.clear:.3f}" if on else "", *([f"{q:.3f}" for q in s.move[:, 2]] if on else ["", ""]), f"{s.off:.3f}" if on else "", s.why])
     one = d.seen[d.at]
     return {"out": str(out), "beside": {q: str(p) for q, p in beside.items()}, "frames": len(all_), "used": len(used), "left": [(names[i], s.why) for i, s in enumerate(d.seen) if s.move is None], "at": names[d.at],
-            "stars": len(d.stars), "stars_one": len(one.stars), "fwhm": round(d.fwhm, 2), "fwhm_one": round(one.shape[0], 2), "size": d.picture.shape[1::-1], "full": full, "bayer": bayer, "seconds": round(time.monotonic() - began, 1)}
+            "stars": len(d.stars), "stars_one": len(one.stars), "fwhm": round(d.fwhm, 2), "fwhm_one": round(one.shape[0], 2), "size": d.picture.shape[1::-1], "full": None if full is None else sorted({round(float(v), 1) for v in full.ravel() if np.isfinite(v)}), "bayer": bayer, "seconds": round(time.monotonic() - began, 1)}
 
 
 def run_cli(a) -> int:
