@@ -29,7 +29,7 @@ def gather(items, what: str = "写真") -> list[Path]:
     return out
 
 
-def _middle(items, what: str, size: tuple, less=0.) -> np.ndarray:
+def _middle(items, what: str, size: tuple, less=0., mosaic: bool = False) -> np.ndarray:
     """何枚かの、画素ごとの真ん中の値（暗い写真・平らな写真を 1 枚にまとめる）"""
     photos = [F.opened(p) for p in gather(items, what)]
     if any(p.size != size for p in photos):
@@ -39,7 +39,12 @@ def _middle(items, what: str, size: tuple, less=0.) -> np.ndarray:
     pile = []
     for p, i in all_:
         a = np.float32(p.at(i)) - less
-        pile.append(a / max(float(np.nanmedian(a)), 1e-9) if what == "平らな写真" else a)
+        if what == "平らな写真":                                          # 1 画素 1 色の写真では、色ごとにならす（色の釣り合いを変えない）
+            step = 2 if mosaic else 1
+            for y in range(step):
+                for x in range(step):
+                    a[y::step, x::step] /= max(float(np.nanmedian(a[y::step, x::step])), 1e-9)
+        pile.append(a)
     return np.median(np.stack(pile), 0)
 
 
@@ -77,7 +82,7 @@ def look(pic: np.ndarray) -> np.ndarray:
     return np.uint8(np.rint(np.clip(np.arcsinh(z * soft) / np.arcsinh(soft), 0, 1) * 255))
 
 
-def run(items, out, k: int = 2, at: int | None = None, dark=None, flat=None, bias=None, fwhm: float | None = None, full: float | None = None, gain: float = 0., say=print) -> dict:
+def run(items, out, k: int = 2, at: int | None = None, dark=None, flat=None, bias=None, fwhm: float | None = None, full: float | None = None, gain: float = 0., bayer: str | None = None, say=print) -> dict:
     began, out = time.monotonic(), Path(out)
     files = gather(items)
     if out.suffix.lower() not in OUT:
@@ -93,6 +98,11 @@ def run(items, out, k: int = 2, at: int | None = None, dark=None, flat=None, bia
     for p in photos:
         if p.size != size:
             raise SkyError(f"{p.path.name}：大きさか色の数が、ほかの写真と違います（{p.size[1]}×{p.size[0]} と {size[1]}×{size[0]}）")
+    bayer = photos[0].bayer if bayer is None else None if bayer.lower() == "no" else bayer.upper()
+    if bayer and bayer not in F.BAYER:
+        raise SkyError(f"--bayer は {'・'.join(F.BAYER)}・no のどれかです")
+    if bayer and size[2] != 1:
+        raise SkyError("--bayer は、色を補う前の（1 画素に 1 色の）写真にだけ使えます")
     all_ = [(p, i) for p in photos for i in range(p.many)]
     if len(all_) < 2:
         raise SkyError("重ねるには、写真が 2 枚以上要ります")
@@ -100,7 +110,7 @@ def run(items, out, k: int = 2, at: int | None = None, dark=None, flat=None, bia
         raise SkyError(f"--at は 0〜{len(all_) - 1} です")
     less = _middle(bias, "読み出しだけの写真", size) if bias else 0.
     black = _middle(dark, "暗い写真", size) if dark else less
-    even = _middle(flat, "平らな写真", size, less) if flat else None
+    even = _middle(flat, "平らな写真", size, less, bool(bayer)) if flat else None
     if even is not None:
         even = np.where(even > .05, even, np.nan)
     full = full or _burnt(photos[0])
@@ -119,7 +129,7 @@ def run(items, out, k: int = 2, at: int | None = None, dark=None, flat=None, bia
         if what != last[0] or much > last[1] and (time.monotonic() - last[2] > 5 or much == 100):
             last[:] = what, much, time.monotonic()
             say(f"  {what} {much} %")
-    d = stack(load, len(all_), k, at, fwhm, None, gain, told=told)
+    d = stack(load, len(all_), k, at, fwhm, None, gain, told=told, bayer=bayer)
     ref, _ = all_[d.at]
     used = [i for i, s in enumerate(d.seen) if s.move is not None]
     names = [p.path.name + (f"[{j}]" if p.many > 1 else "") for p, j in all_]
@@ -142,12 +152,12 @@ def run(items, out, k: int = 2, at: int | None = None, dark=None, flat=None, bia
             w.writerow([n, "はい" if on else "いいえ", len(s.stars), f"{s.shape[0]:.2f}", f"{s.noise:.4g}", f"{s.clear:.3f}" if on else "", *([f"{q:.3f}" for q in s.move[:, 2]] if on else ["", ""]), f"{s.off:.3f}" if on else "", s.why])
     one = d.seen[d.at]
     return {"out": str(out), "beside": {q: str(p) for q, p in beside.items()}, "frames": len(all_), "used": len(used), "left": [(names[i], s.why) for i, s in enumerate(d.seen) if s.move is None], "at": names[d.at],
-            "stars": len(d.stars), "stars_one": len(one.stars), "fwhm": round(d.fwhm, 2), "fwhm_one": round(one.shape[0], 2), "size": d.picture.shape[1::-1], "full": full, "seconds": round(time.monotonic() - began, 1)}
+            "stars": len(d.stars), "stars_one": len(one.stars), "fwhm": round(d.fwhm, 2), "fwhm_one": round(one.shape[0], 2), "size": d.picture.shape[1::-1], "full": full, "bayer": bayer, "seconds": round(time.monotonic() - began, 1)}
 
 
 def run_cli(a) -> int:
     try:
-        got = run(a.items, a.out, a.scale, a.at, a.dark, a.flat, a.bias, a.fwhm, a.full, a.gain or 0., say=lambda t: print(t, file=sys.stderr, flush=True))
+        got = run(a.items, a.out, a.scale, a.at, a.dark, a.flat, a.bias, a.fwhm, a.full, a.gain or 0., a.bayer, say=lambda t: print(t, file=sys.stderr, flush=True))
     except (SkyError, F.SkyFileError) as error:
         print(f"sky: {error}")
         return 2
@@ -170,4 +180,5 @@ def arguments(p) -> None:
     p.add_argument("--bias", type=Path, nargs="+", help="読み出しだけの写真（平らな写真からも引く）")
     p.add_argument("--fwhm", type=float, help="仕上げの星の太さ（元の画素で何 px か。省くと、雑音との釣り合いで決める）")
     p.add_argument("--full", type=float, help="振り切れた値（これ以上の画素は使わない。省くと、見出しと写真から読む）")
+    p.add_argument("--bayer", help="カラーカメラの生の写真の、左上 2×2 画素の色の並び（RGGB・BGGR・GRBG・GBRG。省くと見出しから読む。no で白黒として扱う）")
     p.add_argument("--gain", type=float, help="光の粒 1 つ分の数値（分かる時だけ）")

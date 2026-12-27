@@ -15,7 +15,7 @@ FITS = (".fits", ".fit", ".fts")
 OTHER = (".tif", ".tiff", ".png", ".ser")
 TYPES = {8: ">u1", 16: ">i2", 32: ">i4", 64: ">i8", -32: ">f4", -64: ">f8"}
 BLOCK = 2880
-BAYER = {"RGGB": cv2.COLOR_BayerBG2RGB, "BGGR": cv2.COLOR_BayerRG2RGB, "GRBG": cv2.COLOR_BayerGB2RGB, "GBRG": cv2.COLOR_BayerGR2RGB}          # OpenCV の呼び名は、2 行 2 列目から数える
+BAYER = ("RGGB", "BGGR", "GRBG", "GBRG")          # 1 画素に 1 色だけ写るカラーカメラの、左上 2×2 画素の色（左上・右上・左下・右下）
 SER_BAYER = {8: "RGGB", 9: "GRBG", 10: "GBRG", 11: "BGGR"}
 
 
@@ -32,6 +32,7 @@ class Photos:
     at: object
     cards: dict = field(default_factory=dict)
     fits: bool = False
+    bayer: str | None = None             # カラーカメラの、色の並び（補う前の生の写真の時）
 
 
 def is_sky(path) -> bool:
@@ -116,15 +117,8 @@ def _fits(path: Path) -> Photos:
         out = np.float32(np.float64(a) * scale + zero) if scale != 1 or zero or kind.itemsize > 4 else np.float32(a)
         if blank is not None and kind.kind in "iu":
             out[a == blank] = np.nan
-        return np.ascontiguousarray(out.transpose(1, 2, 0)) if colour else _mosaic(out, bayer) if bayer in BAYER else out[..., None]
-    return Photos(path, 1 if colour else deep, (h, w, 3 if colour or bayer in BAYER else 1), one, cards, True)
-
-
-def _mosaic(a: np.ndarray, pattern: str) -> np.ndarray:
-    """色つきカメラの、1 画素 1 色の並び → RGB（16 ビットの範囲で補間。暗い・明るすぎる値も丸めない）"""
-    low, high = float(np.nanmin(a)), float(np.nanmax(a))
-    k = 65535 / max(high - low, 1e-9)
-    return np.float32(cv2.cvtColor(np.uint16(np.rint((np.nan_to_num(a, nan=low) - low) * k)), BAYER[pattern])) / k + low
+        return np.ascontiguousarray(out.transpose(1, 2, 0)) if colour else out[..., None]
+    return Photos(path, 1 if colour else deep, (h, w, 3 if colour else 1), one, cards, True, bayer if bayer in BAYER and not colour else None)
 
 
 def _ser(path: Path) -> Photos:
@@ -142,8 +136,8 @@ def _ser(path: Path) -> Photos:
 
     def one(i: int) -> np.ndarray:
         a = np.float32(data[i])
-        return a[..., ::-1].copy() if colour == 101 else a if planes == 3 else _mosaic(a[..., 0], SER_BAYER[colour]) if colour in SER_BAYER else a
-    return Photos(path, many, (h, w, 3 if planes == 3 or colour in SER_BAYER else 1), one)
+        return a[..., ::-1].copy() if colour == 101 else a
+    return Photos(path, many, (h, w, planes), one, bayer=SER_BAYER.get(colour))
 
 
 def _other(path: Path) -> Photos:
