@@ -156,3 +156,18 @@ def test_plain_words_when_it_cannot(tmp_path, capsys):
 def test_optics():
     assert moonrun.optics(None, None, 550) is None
     assert abs(moonrun.optics(20, 5.5, 550) - .5) < 1e-9
+
+
+def test_planet_in_a_wide_dark_sky_is_followed():
+    v = film()
+    r = np.random.default_rng(2)
+    at = np.cumsum(r.integers(-9, 10, (120, 2)), 0) + (90, 150)
+    at = np.clip(at, 0, (188, 308))
+    wide = np.float32(r.normal(0, .005, (120, 380, 500)))
+    for f, a, (y, x) in zip(wide, v.frames, at):
+        f[y:y + 192, x:x + 192] += a
+    m, _ = M.together(lambda i: wide[i][..., None], 120)
+    assert m.picture.shape[0] < 300 and m.picture.shape[1] < 300         # 惑星のまわりだけになる
+    assert not m.left and lined(m.picture[..., 0], v.truth) < .65 * lined(m.plain[..., 0], v.truth)
+    whole, _ = M.together(lambda i: wide[i][..., None], 120, entire=True)
+    assert whole.picture.shape == (380, 500, 1)

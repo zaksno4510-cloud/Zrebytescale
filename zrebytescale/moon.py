@@ -172,6 +172,22 @@ def _grey(a: np.ndarray, bayer: bool) -> np.ndarray:
     return cv2.sepFilter2D(g, -1, np.float32([.25, .5, .25]), np.float32([.25, .5, .25])) if bayer else g
 
 
+def _body(a: np.ndarray):
+    """黒い空の中に写った物の枠（上・左・高さ・幅。どれも偶数）。画面いっぱいの時は None"""
+    h, w = a.shape
+    g = cv2.GaussianBlur(a, (0, 0), 4)
+    low = float(np.percentile(g, 10))
+    on = g > low + .06 * (float(np.percentile(g, 99.8)) - low)
+    many, lab, stat, _ = cv2.connectedComponentsWithStats(np.uint8(on), connectivity=8)
+    if many < 2:
+        return None
+    x, y, ww, hh, _ = stat[1 + int(np.argmax(stat[1:, cv2.CC_STAT_AREA]))]
+    room = max(40, int(.25 * max(ww, hh)))
+    y0, x0 = max(y - room, 0) // 2 * 2, max(x - room, 0) // 2 * 2
+    high, wide = (min(y + hh + room, h) - y0) // 2 * 2, (min(x + ww + room, w) - x0) // 2 * 2
+    return None if high * wide > .7 * h * w or min(high, wide) < 64 else (y0, x0, high, wide)
+
+
 def _table(s: float, name: str, u: np.ndarray) -> np.ndarray:
     rows = np.float64([np.interp(u, FINE, r) for r in TABLES[name]])
     i = int(np.clip(np.searchsorted(ROUGH, s) - 1, 0, len(ROUGH) - 2))
@@ -245,9 +261,9 @@ def _one_place(a: np.ndarray) -> tuple[np.ndarray, list]:
     return out, off
 
 
-def together(load, many: int, bayer: np.ndarray | None = None, scale: int = 1, best: float = 1., cut: float | None = None, patch: int = 40, strength: float = 1., threads: int = 4, say=None) -> Moon:
+def together(load, many: int, bayer: np.ndarray | None = None, scale: int = 1, best: float = 1., cut: float | None = None, patch: int = 40, strength: float = 1., threads: int = 4, say=None, entire: bool = False) -> Moon:
     """load(i) → (h, w, 色) float32。bayer：(2, 2) の色の番号（0 赤・1 緑・2 青）。best：はっきり写った順に、使うコマの割合。
-    cut：望遠鏡の限界の細かさ（コマの 1 px あたりの波の数。ちょうど写しきる組み合わせで .5。分からなければ None）。strength：ぼけを戻す強さ（0 で戻さない）"""
+    cut：望遠鏡の限界の細かさ（コマの 1 px あたりの波の数。ちょうど写しきる組み合わせで .5。分からなければ None）。strength：ぼけを戻す強さ（0 で戻さない）。entire：黒い空も切り落とさない"""
     say = say or (lambda t: None)
     if many < 8:
         raise MoonError("8 コマ以上いります（何百コマもあると、よく戻ります）")
@@ -299,6 +315,17 @@ def together(load, many: int, bayer: np.ndarray | None = None, scale: int = 1, b
     order = good[np.argsort(-rows[good, 3], kind="stable")]
     top = int(order[0])
     move = rows[:, :2] - rows[top, :2]
+    box = None if entire else _body(_grey(load(top), raw))
+    if box is not None:                                                  # 黒い空の中の惑星：動く惑星を枠で追って、そのまわりだけを計算する
+        y0, x0, high, wide = box
+        go = np.int64(np.rint(move / 2) * 2) + (x0, y0)                  # 色の格子がずれないように、2 画素ずつ
+        go = np.clip(go, 0, (w - wide, h - high)) // 2 * 2
+        move = move - (go - (x0, y0))
+        h, w, all_ = high, wide, load
+
+        def load(i):
+            x, y = go[i]
+            return all_(i)[y:y + high, x:x + wide]
     yy, xx = np.mgrid[:h, :w].astype(np.float32)
 
     def moved(a, x, y):

@@ -48,7 +48,7 @@ def optics(ratio: float | None, pixel: float | None, wave: float) -> float | Non
     return pixel / (wave / 1000 * ratio)
 
 
-def run(items, out, scale: int = 1, best: float = 100., strength: float = 1., fratio=None, pixel=None, wave: float = 550., dark=None, flat=None, bayer: str | None = None, threads: int = 4, say=print) -> dict:
+def run(items, out, scale: int = 1, best: float = 100., strength: float = 1., fratio=None, pixel=None, wave: float = 550., dark=None, flat=None, bayer: str | None = None, threads: int = 4, entire: bool = False, say=print) -> dict:
     began, out = time.monotonic(), Path(out)
     files = gather(items)
     if out.suffix.lower() not in OUT:
@@ -87,7 +87,7 @@ def run(items, out, scale: int = 1, best: float = 100., strength: float = 1., fr
         a = np.float32(p.at(j)) - black
         return np.float32(a / even if even is not None else a)
     grid = np.array(["RGB".index(c) for c in bayer]).reshape(2, 2) if bayer else None
-    d, _ = together(load, len(all_), grid, scale, best / 100, cut, 40, strength, threads, say)
+    d, _ = together(load, len(all_), grid, scale, best / 100, cut, 40, strength, threads, say, entire)
     note = [f"zrebytescale {__version__} moon", f"frames {d.used}/{d.many}, D/r0 {d.rough:.1f}, residual jitter {d.shake:.2f} px, scale {scale}"]
     one = d.one
     if bayer:
@@ -104,7 +104,7 @@ def run(items, out, scale: int = 1, best: float = 100., strength: float = 1., fr
 
 def run_cli(a) -> int:
     try:
-        got = run(a.items, a.out, a.scale, a.best, a.strength, a.fratio, a.pixel, a.wave, a.dark, a.flat, a.bayer, say=lambda t: print(t, file=sys.stderr, flush=True))
+        got = run(a.items, a.out, a.scale, a.best, a.strength, a.fratio, a.pixel, a.wave, a.dark, a.flat, a.bayer, entire=a.entire, say=lambda t: print(t, file=sys.stderr, flush=True))
     except (MoonError, F.SkyFileError) as error:
         print(f"moon: {error}")
         return 2
@@ -126,4 +126,5 @@ def arguments(p) -> None:
     p.add_argument("--wave", type=float, default=550., help="光の波長（nm、既定 550。水素の赤なら 656）")
     p.add_argument("--dark", type=Path, nargs="+", help="暗い動画（ふたをして写した物）")
     p.add_argument("--flat", type=Path, nargs="+", help="平らな動画（むらとほこりの影を直すための、一様に明るい物）")
+    p.add_argument("--entire", action="store_true", help="黒い空も切り落とさず、画面全体を計算する（遅くなる）")
     p.add_argument("--bayer", help="カラーカメラの生の動画の、色の並び（RGGB・BGGR・GRBG・GBRG。省くと見出しから。no で白黒）")
