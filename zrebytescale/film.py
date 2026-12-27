@@ -26,6 +26,7 @@ import numpy as np
 
 from . import room
 from .clear import LUMA, read
+from .follow import Follow, lay, learn
 
 BLOCK = 8                # px：変わったかどうかを決める升
 AHEAD, LAGS = 11, 4      # コマ：平均するのに見る先。ゆらぎか動きかを見分けるのに比べる、前後の長さ
@@ -321,9 +322,26 @@ class _Drawn:
         if s.soft.shape[2] == 3:
             return s.big
         if s.thick is None:
-            a = np.uint16(s.big[..., 3:])
-            s.thick = np.dstack([np.uint8((s.big[..., :3] * a + 127) // 255), s.big[..., 3]])
+            s.thick = _thick(s.big, s)
         return s.thick
+
+
+def _thick(big: np.ndarray, d: _Drawn) -> np.ndarray:
+    """混ぜる時の絵：透明さのある絵では、色に不透明さを掛ける"""
+    if d.soft.shape[2] == 3:
+        return big
+    a = np.uint16(big[..., 3:])
+    return np.dstack([np.uint8((big[..., :3] * a + 127) // 255), big[..., 3]])
+
+
+def _thin(thick: np.ndarray, was: np.ndarray, d: _Drawn) -> np.ndarray:
+    """_thick の逆。was：透明な所の色を取る絵"""
+    if d.soft.shape[2] == 3:
+        return thick
+    a = np.float32(thick[..., 3:])
+    out = np.dstack([np.uint8(np.clip(np.rint(thick[..., :3] * (255 / np.maximum(a, 1))), 0, 255)), thick[..., 3]])
+    out[..., :3][thick[..., 3] == 0] = was[..., :3][thick[..., 3] == 0]
+    return out
 
 
 def _spots(w: int, h: int, top: int = 0) -> np.ndarray:
@@ -349,12 +367,22 @@ def _way(near: list[_Drawn], a: int, side: int) -> np.ndarray:
     return p.ways[side]
 
 
+def _alike(d: _Drawn, off: np.ndarray, inside: np.ndarray, fade: float = FADE) -> np.ndarray:
+    """動かして重ねた絵との差 off から、混ぜてよい度合い 0〜1"""
+    three = np.ones((3, 3), np.uint8)
+    good = np.clip(2 - cv2.dilate(np.abs(off).max(2) - LEAN * _steep(d.soft) / SLIP, three) / max(SAME, d.noise), 0, 1)
+    level = off.mean(2)
+    same = inside & (np.abs(level) < 2 * max(SAME, d.noise))                     # 明るさの変わりは、重なって、同じ物が写っている所だけで見る
+    dim = DIM[1] if same.any() and abs(float(level[same].mean())) > fade else max(DIM[0], d.noise / 2)
+    good *= np.clip(2 - np.abs(cv2.blur(off, (BROAD, BROAD))).max(2) / dim, 0, 1)
+    return cv2.erode(np.float32(good * inside), three)
+
+
 def _beside(near: list[_Drawn], now: int) -> list[tuple[_Drawn, np.ndarray, np.ndarray]]:
     """near[now] に、動かして重ねられるコマ：(コマ, ずれ, 重ねてよい度合い 0〜1)。near：同じカットの、続くコマ"""
     d, out = near[now], []
     h, w = d.on.shape
-    spots, three = _spots(w, h), np.ones((3, 3), np.uint8)
-    slack = LEAN * _steep(d.soft) / SLIP
+    spots = _spots(w, h)
     for side in (-1, 1):
         far = np.zeros((h, w, 2), np.float32)
         for j in range(now, now + side * BESIDE, side):
@@ -363,11 +391,7 @@ def _beside(near: list[_Drawn], now: int) -> list[tuple[_Drawn, np.ndarray, np.n
             far = far + _take(_way(near, j, side), spots + far)                  # 動きをつなげる
             at, q = spots + far, near[j + side]
             off = _take(q.soft, at).reshape(d.soft.shape) - d.soft
-            good = np.clip(2 - cv2.dilate(np.abs(off).max(2) - slack, three) / max(SAME, d.noise), 0, 1)
-            dim = DIM[1] if abs(float(off.mean())) > FADE else max(DIM[0], d.noise / 2)
-            good *= np.clip(2 - np.abs(cv2.blur(off, (BROAD, BROAD))).max(2) / dim, 0, 1)
-            good *= (at[..., 0] >= 0) & (at[..., 1] >= 0) & (at[..., 0] <= w - 1) & (at[..., 1] <= h - 1)
-            good = cv2.erode(np.float32(good), three)
+            good = _alike(d, off, (at[..., 0] >= 0) & (at[..., 1] >= 0) & (at[..., 0] <= w - 1) & (at[..., 1] <= h - 1))
             if good.any():
                 out.append((q, far, good))
     return out
@@ -401,7 +425,8 @@ def _join(d: _Drawn, beside: list, rows: int = 256) -> tuple[np.ndarray, float]:
 
 
 def _along(drawn: Iterator[_Drawn], k: float) -> Iterator[tuple[np.ndarray, dict]]:
-    """動いている所を、前後のコマとつないで、見せる絵にする"""
+    """動いている所を、基準のコマからたどり（follow）、たどれない所は前後のコマとつないで、見せる絵にする"""
+    path = Follow(lambda d, off, inside: _alike(d, off, inside, 2 * FADE))        # 圧縮のゆらぎで、ぜんたいの明るさは .5 くらい揺れる
     near, now, ended, shown = [], 0, False, None                                 # near：前の BESIDE コマと、いまのコマ now と、先のコマ
     while True:
         while not ended and len(near) - now <= BESIDE:
@@ -414,7 +439,9 @@ def _along(drawn: Iterator[_Drawn], k: float) -> Iterator[tuple[np.ndarray, dict
         d = near[now]
         cut = [q for q in near if q.told["cut"] == d.told["cut"]]
         few, i = "colours" in d.told, next(i for i, q in enumerate(cut) if q is d)
-        used = 1.
+        used, same = 1., None
+        if not few and min(d.on.shape) >= TINY and (d.on.any() or i == 0):       # 前に作ってある絵でも、次のコマのために、たどっておく
+            same = path.seek(d, d.told["cut"], _way(cut, i, -1) if i else None)
         if d.kept:
             pic = d.big
         elif few or not d.on.any():
@@ -424,9 +451,15 @@ def _along(drawn: Iterator[_Drawn], k: float) -> Iterator[tuple[np.ndarray, dict
             pic = d.big
             if any(q.big is not d.big for q, _, _ in beside):
                 pic, used = _join(d, beside)
+            if same:
+                own = _thick(pic, d)
+                learn(own, same, d.on.shape[::-1])
+                pic = _thin(lay(own, same, d.on.shape[::-1]), pic, d)
             if not d.on.all() and shown is not None:
                 pic = _paste(shown, pic, (0, 0, *d.on.shape[::-1]), d.on, k, False)
         shown = pic
+        if same is not None:
+            path.keep(d, _thick(shown, d), same)
         yield shown, {**d.told, "frames": round(used, 1)}
         now += 1
         if now > BESIDE:                                                         # もう使わないコマを手放す
