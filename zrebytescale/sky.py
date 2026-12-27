@@ -39,6 +39,7 @@ REACH = 20               # px：星の形の食い違いを読む、いちばん
 DIP = .6                 # 途中だけ消えている細かさは、写っている強さのこの倍までしか使わない
 OVER = 6                 # 星の形の表の細かさ（1 px をいくつに分けるか）
 LEAST = .3                # 振り切れた星の明るさ：穴のすぐ外の画素が言う明るさの、低い方からこの割合の所
+DENT = .03                # 明るい星のすぐ脇の、引きすぎのへこみとみなす、いちばん深い所（星のまん中に対する割合）
 MIDDLE = 9               # はじめの見当に使う写真の数
 
 
@@ -925,6 +926,40 @@ def _agreed(v: np.ndarray) -> np.ndarray:
     return out
 
 
+def _lift(pic: np.ndarray, err: np.ndarray, known: np.ndarray, fwhm: float, k: int) -> None:
+    """明るい星を引いた残りの、引きすぎのへこみを、まわりの空まで戻す（pic と err を書き換える）。
+
+    星のすぐ脇が、まわりの空より暗いことは、本物ではまず無い。星の形の読み違いで説明のつく深さ（星のまん中の DENT 倍）までだけを戻すので、
+    ほんとうに暗い所は残る。埋めるだけなので、星は増えない。戻した分は、誤差にも足す"""
+    near, out = 2.5 * fwhm * k, 4 * fwhm * k
+    q = int(np.ceil(out))
+    for x, y, f in known:
+        u, v = (x + .5) * k - .5, (y + .5) * k - .5
+        x0, y0, x1, y1 = max(int(u) - q, 0), max(int(v) - q, 0), min(int(u) + q + 2, pic.shape[1]), min(int(v) + q + 2, pic.shape[0])
+        if x1 <= x0 or y1 <= y0:
+            continue
+        cut, doubt = pic[y0:y1, x0:x1], err[y0:y1, x0:x1]
+        most = DENT * f / (1.133 * fwhm ** 2)
+        if most < float(np.median(doubt)):
+            continue
+        dy, dx = np.arange(y0, y1)[:, None] - v, np.arange(x0, x1)[None] - u
+        far = np.hypot(dy, dx)
+        ring = (far > near) & (far < out)
+        if ring.sum() < 20:
+            continue
+        J = np.stack(np.broadcast_arrays(np.ones_like(far), dx / out, dy / out), -1)
+        R, v = J[ring], np.float64(cut[ring])                            # まわりの空：傾きのある面（星雲の中の星のため）。となりの星や暗い穴には引っ張られない
+        c = np.float64([np.median(v), 0, 0])
+        for _ in range(4):
+            off = v - R @ c
+            mid = np.median(off)
+            wide = 1.5 * 1.4826 * np.median(np.abs(off - mid)) + 1e-9
+            c = c + np.linalg.lstsq(R, np.clip(off, mid - wide, mid + wide), rcond=None)[0]
+        up = np.clip(J @ c - doubt - cut, 0, most) * (far <= near)
+        cut += np.float32(up)
+        doubt[:] = np.hypot(doubt, up)
+
+
 def _beams(pic: np.ndarray, known: np.ndarray, s: float, k: int) -> None:
     """引いておいた星を、仕上げの丸いぼけ（標準偏差 s px）で戻す"""
     r = int(np.ceil(5.5 * s * k))
@@ -1247,6 +1282,7 @@ def combine(load, seen: list[Seen], at: int, size: tuple, k: int = 2, fwhm: floa
                 plain[there] = 1 / max(deep * w.A, 1e-30)
                 score[there] = (FT.ifft2(w.join(sums[t].with_stars(bright, cx, cy))).real[here] * w.A / max(deep, 1e-30))                  # noqa: B023
             list(pool.map(finish, mine))
+    _lift(pic, err, bright, float(chosen), k)
     _beams(pic, bright, float(chosen) / 2.3548, k)
     # 空の明るさを引いてから、画素を捨てた分だけ弱める（先に弱めると、捨てた所の形が、明るさの段になって残る）
     full_ = np.maximum(faint, 1e-30)

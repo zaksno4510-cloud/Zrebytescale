@@ -298,7 +298,7 @@ def test_the_middle_of_a_burnt_star_is_not_hollow(colour):
 
 def test_each_colour_has_its_own_ceiling(tmp_path):
     """緑だけ低い所で止まるカメラ。止まる高さが画素ごとに少し違っても読む。天井の無い写真では、何も言わない"""
-    r, items = np.random.default_rng(3), []
+    r = np.random.default_rng(3)
     y, x = np.mgrid[:128, :128]
     green = (y + x) % 2 == 0
     for i in range(6):
@@ -311,3 +311,22 @@ def test_each_colour_has_its_own_ceiling(tmp_path):
     full = R._burnt([F.opened(tmp_path / f"{i}.fits") for i in range(6)], "GRBG")
     assert np.all(np.abs(full[[0, 1], [0, 1]] / 40000 - 1) < .03) and np.all(full[[0, 1], [1, 0]] == 65535)
     assert R._burnt([F.opened(tmp_path / "無い" / f"{i}.fits") for i in range(6)], "GRBG") is None
+
+
+def test_only_shallow_dents_beside_bright_stars_are_filled():
+    """引きすぎのへこみは、まわりの空まで戻す。ほんとうに暗い所（深い所・星から離れた所）と、傾いた明るさは、そのまま"""
+    from zrebytescale.sky import _lift
+    y, x = np.mgrid[:120, :120]
+    sky = np.float32(100 + .5 * x)                                       # 傾いた明るさ（星雲）
+    star = np.float64([[60, 60, 1e5]])
+    top = 1e5 / (1.133 * 9)
+    pic, err = sky.copy(), np.full_like(sky, 1.)
+    pic[64:67, 58:63] -= .01 * top                                       # 引きすぎ
+    pic[50:53, 58:63] -= .30 * top                                       # ほんとうに暗い所
+    pic[100:104, 100:104] -= .01 * top                                   # 星から遠い所
+    was = pic.copy()
+    _lift(pic, err, star, 3., 1)
+    assert np.abs(pic[64:67, 58:63] - sky[64:67, 58:63]).max() < 5 and err[65, 60] > .008 * top
+    assert (pic[50:53, 58:63] < sky[50:53, 58:63] - .25 * top).all()
+    assert np.array_equal(pic[100:104, 100:104], was[100:104, 100:104])
+    assert (pic >= was).all() and (pic <= np.maximum(was, sky + 5)).all()
