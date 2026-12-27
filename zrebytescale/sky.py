@@ -111,6 +111,7 @@ class Seen:
     real: np.ndarray | None = None   # (6, n, n)：ほんとうの星の形の、shape からの食い違い（1/FINE px ごと）。画面の場所での変わり方は _field の 6 項
     sums: tuple | None = None        # real を、ほかの写真とまとめて解くための数（_real）
     over: np.ndarray | None = None   # まん中が振り切れた星（場所と明るさは、振り切れていない裾から読んだ物。合わせには使わない）
+    miss: np.ndarray | None = None   # 星ごとの、1 つの星の形との食い違い（星の強さに対する割合。重なった 2 つの星では大きい）
     whole: float = 1.                # 食い違いまで入れた光の量（stars にはもう掛けてある）
     box: float = 1.                  # 光を受ける四角の大きさ（画素の間隔が 1。1 色だけを抜き出した写真では .5）
 
@@ -312,8 +313,12 @@ def read(a: np.ndarray, full: float | None = None, guess: tuple | None = None, t
     over = _over(e, a, full, shape, real, noise, box)
     xy = st.zero + st.p
     ok = (f > FIND * err) & (np.abs(st.p).max(1) < 1.9)
+    m = st.model(shape, st.p)[0] * f[:, None, None]
+    var = noise ** 2 * (1 + .1 * np.maximum(m, 0) / noise)
+    miss = np.sqrt(np.maximum((r * r - var * st.w).sum((1, 2)), 0) / np.maximum(((m * st.w) ** 2).sum((1, 2)), 1e-9))[ok]
     stars = np.column_stack([xy, f, err])[ok]
-    return Seen(mesh, noise, stars[np.argsort(-stars[:, 2], kind="stable")], shape, real=real, sums=sums, over=over, box=box)
+    way = np.argsort(-stars[:, 2], kind="stable")
+    return Seen(mesh, noise, stars[way], shape, miss=miss[way], real=real, sums=sums, over=over, box=box)
 
 
 def _over(e: np.ndarray, a: np.ndarray, full: float | None, shape: tuple, real, noise: float, box: float) -> np.ndarray:
@@ -859,8 +864,11 @@ def _known(seen: list[Seen], use: list, at: int) -> np.ndarray:
     """何枚もで測った、明るい星の場所と明るさ（基準の座標の x, y, 明るさ）"""
     def table(s):
         q = s.stars if s.over is None else np.vstack([s.stars, s.over])
-        return np.column_stack([(q[:, :2] - s.move[:, 2]) @ np.linalg.inv(s.move[:, :2]).T, q[:, 2] / s.clear])
-    base, all_ = np.zeros((0, 3)), []
+        miss = np.zeros(len(q))
+        if s.miss is not None and len(s.miss) == len(s.stars):
+            miss[:len(s.miss)] = s.miss
+        return np.column_stack([(q[:, :2] - s.move[:, 2]) @ np.linalg.inv(s.move[:, :2]).T, q[:, 2] / s.clear, miss])
+    base, all_ = np.zeros((0, 4)), []
     for n in [at, *[n for n in use if n != at]]:                         # 1 枚で読めなかった星も、ほかの写真から
         got = table(seen[n])
         i, j = _pairs(base[:, :2], got[:, :2], np.eye(2, 3), 1.) if len(base) and len(got) else (np.zeros(0, int),) * 2
@@ -871,7 +879,11 @@ def _known(seen: list[Seen], use: list, at: int) -> np.ndarray:
             new = new[cKDTree(base[:, :2]).query(got[new, :2])[0] > 1.]
         base = np.vstack([base, got[new]])
         all_ += [[v] for v in got[new]]
-    return np.array([np.median(v, 0) for v in all_ if len(v) >= max(1, .3 * len(use))]).reshape(-1, 3)
+    out = np.array([np.median(v, 0) for v in all_ if len(v) >= max(1, .3 * len(use))]).reshape(-1, 4)
+    if np.median([seen[i].shape[0] for i in use]) >= THIN and len(out):  # 形が 1 つの星に合わない物（重なった 2 つの星・銀河の芯）は、引かずに解く
+        top = np.sort(out[:, 3])[:max(3, len(out) // 3)]
+        out = out[out[:, 3] < max(.04, 3 * float(np.median(top)))]
+    return out[:, :3]
 
 
 def _beams(pic: np.ndarray, known: np.ndarray, s: float, k: int) -> None:

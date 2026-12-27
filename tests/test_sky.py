@@ -198,3 +198,74 @@ def test_command_reads_the_colour_pattern(tmp_path, coloured, capsys):
     assert F.opened(tmp_path / "色.fits").size == (112, 112, 3)
     assert main(["sky", str(tmp_path / "空"), "-o", str(tmp_path / "白黒.fits"), "--bayer", "XYZ"]) == 2
     capsys.readouterr()
+
+
+# ---- 本物の望遠鏡の写真で崩れた所（同じくせを、自作の夜空で作る）
+
+def test_stars_thinner_than_a_colour_pixel_leave_no_streaks():
+    """小さなカラー望遠鏡：1 色あたりの画素より細い星。明るい星から縦横の筋が出ず、別の写真で解いても、同じ明るさ・同じ場所になる"""
+    s = N.sky(160, stars=30, pairs=0, wide=False, seed=21, faint=1500., bright=150000.)
+    gain = np.float32([1., .8, .6])
+    y, x = np.mgrid[:160, :160]
+    colour = np.where((y % 2 == 0) & (x % 2 == 0), 0, np.where((y % 2 == 1) & (x % 2 == 1), 2, 1))            # RGGB
+    photos = [np.float32(N.look(s, i, 21, fwhm=1.7, rays=2, hot=0).photo * gain[colour])[..., None] for i in range(24)]
+    a, b = (stack(lambda i: (photos[0], *photos[k::2])[i], 12, 1, at=0, bayer="RGGB") for k in (1, 2))        # noqa: B023
+    e, j = cKDTree(b.stars[:, :2]).query(a.stars[:, :2])
+    top = np.flatnonzero(e < 1)[:12]
+    assert len(top) == 12 and np.median(e[top]) < .08
+    assert np.median(np.abs(np.log(a.stars[top, 2] / b.stars[j[top], 2]))) < .05
+    for d in (a, b):
+        assert (cKDTree(s.stars[:, :2]).query(d.stars[:, :2])[0] > 1.5).sum() <= 1
+        p = d.picture.mean(2)
+        u, v = np.rint(s.stars[np.argmax(s.stars[:, 2]), :2]).astype(int)
+        far = np.abs(np.arange(160) - u) > 14
+        others = np.delete(np.arange(10, 150), np.s_[max(v - 14, 0):v + 5])
+        streak = abs(np.median(p[v, far]) - np.median(p))
+        assert streak < 5 * np.std([np.median(p[o, far]) for o in others]) + 1
+
+
+def test_an_out_of_focus_lens_leaves_no_rings():
+    """ピントの少しずれたレンズ：星は丸い板のようになり、途中の細かさだけが消える。星のまわりに黒い輪や波紋を作らない"""
+    from scipy.special import j1
+    s = N.sky(160, stars=26, pairs=0, wide=False, seed=31, faint=3000., bright=90000.)
+
+    def disc(fy, fx):
+        z = 2 * np.pi * 2.6 * np.hypot(fy, fx) + 1e-9
+        return 2 * j1(z) / z * np.exp(-2 * (np.pi * .8 * np.hypot(fy, fx)) ** 2)
+    photos = [N.look(s, i, 31, rays=1, hot=0, blur=disc).photo[..., None] for i in range(10)]
+    d = stack(lambda i: photos[i], 10, 1, at=0)
+    p, (y, x) = d.picture[..., 0], np.mgrid[:160, :160]
+    apart = cKDTree(s.stars[:, :2]).query(s.stars[:, :2], 2)[0][:, 1]
+    seen = 0
+    for a, b, f in s.stars[np.argsort(-s.stars[:, 2])][:12]:
+        i = int(np.argmin(np.hypot(s.stars[:, 0] - a, s.stars[:, 1] - b)))
+        if apart[i] < 22 or not (20 < a < 140 and 20 < b < 140):
+            continue
+        r = np.hypot(x - a, y - b)
+        low = np.median(p[(r > 14) & (r < 19)])
+        ring = np.mean(p[(r > 1.4 * d.fwhm) & (r < 1.9 * d.fwhm)]) - low
+        assert abs(ring) < .015 * (p[r < 3].max() - low) + 3
+        seen += 1
+    assert seen >= 2
+    near, j = cKDTree(d.stars[:, :2]).query(s.stars[:, :2])
+    good = (near < 1) & (apart > 8)
+    assert good.sum() >= 10 and np.median(np.abs(d.stars[j[good], 2] / s.stars[good, 2] - 1)) < .05
+
+
+def test_the_base_photo_is_near_the_middle():
+    """いちばんはっきり写った写真が端に寄っていても、みんなと重なる写真を基準にする"""
+    s = N.sky(200, stars=70, pairs=0, wide=False, seed=41, faint=3000.)
+    part = lambda i: N.look(s, i, 41, fwhm=2.4 if i == 1 else 3.2, vary=.02, rays=0, hot=0, drift=1., cloud=0.).photo[30:170, (60 if i == 1 else 10):(200 if i == 1 else 150), None]  # noqa: E731
+    d = stack(part, 6, 1)
+    assert d.at != 1 and all(q.move is not None for q in d.seen)
+
+
+def test_a_bent_lens_is_followed():
+    from zrebytescale.sky import _bend, _cubic
+    r = np.random.default_rng(5)
+    p = r.uniform(0, 1000, (150, 2))
+    q = 2 * (p - 499.5) / 1000
+    true = .4 * q * (q ** 2).sum(1, keepdims=True)                       # 端ほど外へずれる
+    got = _bend(p, true + r.normal(0, .03, p.shape), np.ones(150), (1000, 1000))
+    assert np.abs(_cubic(p, (1000, 1000)) @ got - true).max() < .08
+    assert _bend(p, r.normal(0, .03, p.shape), np.ones(150), (1000, 1000)) is None           # 曲がっていなければ、曲げない
