@@ -145,6 +145,21 @@ def test_stretched_picture_is_found_out(big, how):
     assert told["stretched"] == 2 and X.shape == (448, 448, 4)
 
 
+def test_heavy_blur_is_solved_on_a_smaller_picture(big):
+    from zrebytescale.draw.enlargefolder import decide
+    assert KR.decide(rgba(spoiled(big, .8, noise=1.))).wide == 1
+    row = [rgba(spoiled(big, 3., noise=1., seed=i)) for i in range(3)]
+    way = decide(row, 2, "kirei").more                                            # 連番は、どのコマも同じだけ縮めて解く
+    assert way.wide == 2 and abs(way.dirt.blur * way.wide - 3) < .5
+    X, told = KR.enlarge(row[0], (224, 224), way=way)
+    assert told["wide"] == 2 and abs(told["blur"] - 3) < .5                       # 伝えるぼけは、もとの大きさの px
+    true = made(big, 2)
+    edge = cv2.dilate(np.uint8(cv2.Canny(true, 60, 120) > 0), np.ones((5, 5), np.uint8)) > 0
+    plain, near = (KR.enlarge(row[0], (224, 224), way=KR.decide(row[0], wide=1))[0], cv2.resize(row[0], (224, 224), interpolation=cv2.INTER_CUBIC))
+    print(db(X, true, edge), db(plain, true, edge), db(near, true, edge))
+    assert db(X, true, edge) > max(db(plain, true, edge) + .2, db(near, true, edge) + .8)
+
+
 def test_tiles_leave_no_seams(big, monkeypatch):
     f = rgba(spoiled(big, .7))
     one = KR.enlarge(f, (224, 224), text=False)[0]

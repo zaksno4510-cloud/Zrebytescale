@@ -43,12 +43,18 @@ def film(picture: np.ndarray, blur: float, crf: int) -> tuple[np.ndarray, np.nda
     for i in range(-4, 5):
         moved = cv2.warpAffine(whole, np.float32([[1, 0, 1.7 * i * FINE], [0, 1, .4 * i * FINE]]), (n, n), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT)
         frames.append(less(cv2.GaussianBlur(moved, (0, 0), blur * FINE), SIDE))
+    cut = lambda a, e: a[e:-e, e:-e]                                                                               # noqa: E731
+    return cut(coded(frames, crf)[4], EDGE), cut(less(whole, 2 * SIDE), 2 * EDGE)
+
+
+def coded(frames: list[np.ndarray], crf: int) -> np.ndarray:
+    """H.264（色は半分の細かさ）で書いて、読み戻した列"""
+    h, w = frames[0].shape[:2]
     raw = ["-f", "rawvideo", "-pix_fmt", "rgb24"]
-    made = subprocess.run(["ffmpeg", "-v", "error", *raw, "-s", f"{SIDE}x{SIDE}", "-r", "24", "-i", "-", "-c:v", "libx264", "-crf", str(crf), "-pix_fmt", "yuv420p", "-f", "matroska", "-"],
+    made = subprocess.run(["ffmpeg", "-v", "error", *raw, "-s", f"{w}x{h}", "-r", "24", "-i", "-", "-c:v", "libx264", "-crf", str(crf), "-pix_fmt", "yuv420p", "-f", "matroska", "-"],
                           input=b"".join(f.tobytes() for f in frames), capture_output=True, check=True).stdout
     seen = subprocess.run(["ffmpeg", "-v", "error", "-i", "-", *raw, "-"], input=made, capture_output=True, check=True).stdout
-    cut = lambda a, e: a[e:-e, e:-e]                                                                               # noqa: E731
-    return cut(np.frombuffer(seen, np.uint8).reshape(-1, SIDE, SIDE, 3)[4], EDGE), cut(less(whole, 2 * SIDE), 2 * EDGE)
+    return np.frombuffer(seen, np.uint8).reshape(-1, h, w, 3)
 
 
 def rims(x: np.ndarray, true: np.ndarray) -> float:
