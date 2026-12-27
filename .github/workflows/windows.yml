@@ -1,0 +1,41 @@
+name: Windows
+on:
+  push:
+    branches: [claude/windows-check]
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  PYTHONUTF8: "1"
+  OPENBLAS_NUM_THREADS: "1"
+jobs:
+  bat:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q . pytest
+      - name: Zrebytescale.bat
+        shell: pwsh
+        run: |
+          robocopy . "D:\作業 フォルダ\Zrebytescale" /E /XD .git build /NFL /NDL /NJH /NJS; $global:LASTEXITCODE = 0
+          python .github/windows_bat.py "D:\作業 フォルダ\Zrebytescale"
+  tests:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q . pytest
+      - shell: bash
+        run: |
+          python -m pytest -q --durations=5 $(ls tests/test_*.py | awk "NR % 5 == ${{ matrix.part }}")
