@@ -41,7 +41,7 @@ from ..room import free as _free
 from . import picfile as PF
 
 RECORD = "_拡大の記録.json"
-VERSION = 8               # 8: frames of a compressed film are trusted less beside lines; 7: deep grey pictures keep their brightness, colours of a JPEG are written whole; 6: kirei reads the blur in three ways, kukkiri; 5: numbered pictures are frames of one film; 4: kirei tells coloured detail from blots; 3: auto and the diagnosis; 2: a veil keeps its thinness (drawing.outline_up); what an older one made is made again
+VERSION = 9               # 8: frames of a compressed film are trusted less beside lines; 7: deep grey pictures keep their brightness, colours of a JPEG are written whole; 6: kirei reads the blur in three ways, kukkiri; 5: numbered pictures are frames of one film; 4: kirei tells coloured detail from blots; 3: auto and the diagnosis; 2: a veil keeps its thinness (drawing.outline_up); what an older one made is made again
 METHODS = ("auto", "kirei", "kukkiri", "split", "mend", "layers", "drawn")
 REDRAWN = ("kirei", "kukkiri")       # 傷みを自分で読んで、絵ぜんたいを描き上げる方法
 BOKEH = ("直す", "残す")

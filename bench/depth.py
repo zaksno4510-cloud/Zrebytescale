@@ -1,6 +1,6 @@
-"""奥行きのある、答えのある絵を自分で描く（自作。著作物は使わない）：手前の人物ははっきり、背景（町と木）はぼけている。「くっきり」の検査用。
+"""奥行きのある、答えのある絵を自分で描く（自作。著作物は使わない）：手前の人物ははっきり、背景（町と木）はぼけている。もう 1 つは、もともと柔らかい雲の空。「くっきり」の検査用。
 
-使い方：python bench/depth.py [種の数]                     背景のぼけの幅ごとに、直した絵が答えにどれだけ近いかと、線のむらを測る
+使い方：python bench/depth.py [種の数]                     背景のぼけの幅ごとと、雲の空で、直した絵が答えにどれだけ近いかを測る
         python bench/depth.py --draw <出力フォルダ>         絵を書き出す（入力・答え）
 """
 from __future__ import annotations
@@ -28,6 +28,24 @@ def town(seed: int = 3, side: int = SIDE) -> np.ndarray:
         at, turn, green = tuple(int(v) for v in r.uniform(0, 1, 2) * (n, .3 * n)), float(r.uniform(0, 180)), int(r.integers(120, 190))
         cv2.ellipse(a, at, (n // 26, n // 40), turn, 0, 360, (70, green, 80), -1, cv2.LINE_AA)
     return a
+
+
+def sky(seed: int = 1, side: int = SIDE, k: int = 2) -> tuple[np.ndarray, np.ndarray]:
+    """もともと縁の柔らかい雲の空：(入力, k 倍の答え)。答えの雲も柔らかいので、境を立てると、答えから遠くなる"""
+    r, n = np.random.default_rng(seed), side * k * 2
+    y, x = np.mgrid[:n, :n].astype(np.float32) / n
+    a = np.float32((84, 146, 226)) + np.float32((92, 66, 18)) * y[..., None]
+    for _ in range(4):
+        cx, cy, w = r.uniform(.1, .9), r.uniform(.2, .9), r.uniform(.14, .26)
+        m = np.zeros((n, n), np.float32)
+        for t in r.uniform(-1, 1, 26):                                                                # もくもくした、大小の丸。縁の柔らかさは、丸ごとに違う
+            q, e = w * (.12 + .3 * r.random()) * (1.2 - abs(t)), r.uniform(3., 9.) / side
+            m = np.maximum(m, np.clip((q - np.hypot(x - cx - t * w, (y - cy + r.uniform(0, .55) * w * (1 - t * t)) * 1.1)) / e + .5, 0, 1))
+        m = (m * m * (3 - 2 * m))[..., None]
+        shade = np.clip((y - cy + .1 * w) / w + .12 * np.sin(38 * x + 6 * r.random()), 0, 1)[..., None]
+        a = a * (1 - m) + (np.float32((252, 252, 252)) - np.float32((58, 40, 14)) * shade) * m
+    T = cv2.resize(a, (side * k, side * k), interpolation=cv2.INTER_AREA)
+    return np.uint8(np.clip(np.rint(cv2.resize(T, (side, side), interpolation=cv2.INTER_AREA)), 0, 255)), T
 
 
 def figure(side: int = SIDE) -> tuple[np.ndarray, np.ndarray]:
@@ -76,7 +94,7 @@ if __name__ == "__main__":
     if "--draw" in sys.argv:
         out = Path(sys.argv[sys.argv.index("--draw") + 1])
         out.mkdir(parents=True, exist_ok=True)
-        for name, a in zip(("入力", "答え"), scene()):
+        for name, a in zip(("入力", "答え", "空_入力", "空_答え"), (*scene()[:2], *sky())):
             cv2.imencode(".png", np.uint8(np.clip(np.rint(a), 0, 255))[..., ::-1])[1].tofile(out / f"{name}.png")
         sys.exit()
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -93,3 +111,10 @@ if __name__ == "__main__":
             pics = cv2.resize(f, size, interpolation=cv2.INTER_CUBIC), kirei.enlarge(a, size, way=way)[0], kukkiri.enlarge(a, size, way=way)[0]
             rows.append([near(p, T, q) for p in pics])
         print(f"  {blur}： " + " / ".join(f"{v:.1f}" for v in np.mean(rows, 0)), flush=True)
+    rows = []
+    for seed in range(1, seeds + 1):
+        f, T = sky(seed)
+        a = np.dstack([f, np.full(f.shape[:2], 255, np.uint8)])
+        way, size, q = kirei.decide(a), T.shape[1::-1], np.ones(T.shape[:2], bool)
+        rows.append([near(p, T, q) for p in (cv2.resize(f, size, interpolation=cv2.INTER_CUBIC), kirei.enlarge(a, size, way=way)[0], kukkiri.enlarge(a, size, way=way)[0])])
+    print("  もともと柔らかい雲： " + " / ".join(f"{v:.1f}" for v in np.mean(rows, 0)))

@@ -1,5 +1,6 @@
 """くっきり（kukkiri）：線の引き直し・ぼけた背景・場所の使い分け。素材は、test_kirei と bench/depth.py で描いた物だけ。"""
 import importlib.util
+from dataclasses import replace
 from pathlib import Path
 
 import cv2
@@ -124,11 +125,29 @@ def test_tangled_places_are_left_alone():
 def test_blurred_background_is_found_and_the_figure_is_not(deep):
     f, _, m = deep
     way = KR.decide(rgba(f))
-    far, wide = FA.find(np.float32(f), way.dirt.blur, way.dirt.noise)
+    far, wide, hard = FA.find(np.float32(f), way.dirt.blur, way.dirt.noise)
     body = cv2.resize(m, f.shape[1::-1], interpolation=cv2.INTER_AREA)
     assert far[body < .01].mean() > .75
     assert far[cv2.erode(body, np.ones((9, 9))) > .99].mean() < .05
     assert 1.8 < np.median(wide[far > .5]) < 3.4                                     # 本当は 2.6
+    dark = cv2.erode(np.float32(f) @ CL.LUMA, np.ones((9, 9))) < 90                  # 窓の暗い町は、境のある物。空は、柔らかい物
+    assert hard[dark & (far > .5)].mean() > .55 > 4 * hard[:30, 150:180].mean()
+
+
+def test_clouds_are_not_carved():
+    """空の雲は、もともと柔らかい。境を立てると、ろうが溶けたような形になる"""
+    f, T = depth.sky(4, 160)
+    a = rgba(f)
+    way = KK.behind(a, KK.Way(**vars(KR.decide(a))))
+    far, hard = way.far[..., 0], way.far[..., 2]
+    assert far.mean() > .5 and hard[far > .5].mean() < .1
+    carved = way.far.copy()
+    carved[..., 2] = 1
+    new, old = (np.float32(KK.enlarge(a, T.shape[1::-1], way=w)[0][..., :3]) for w in (way, replace(way, far=carved)))
+    everywhere = np.ones(T.shape[:2], bool)
+    assert db(new, T, everywhere) > db(old, T, everywhere) + 1.5
+    plain, some = (np.quantile(np.abs(np.diff(p, axis=1)).max(2), .99) for p in (np.float32(T), new))
+    assert some > 1.2 * plain                                                        # 形はそのままで、縁ははっきりする
 
 
 def test_blurred_background_is_mended(deep, drawn):

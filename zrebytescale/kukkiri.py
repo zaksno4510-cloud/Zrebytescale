@@ -3,7 +3,7 @@
 「きれい」（kirei）で直した絵から始めて、場所ごとに描き方を変える。
   - 線や塗りの境が読める所     線を取り出して、細く濃く引き直し、境を立てる（strokes）
   - こみ入った所・小さな顔・字  線を読み違えると形が崩れるので、「きれい」の絵のまま
-  - 最初からぼけている背景     線は足さず、ぼけだけを取る（faraway）
+  - 最初からぼけている背景     線は足さず、ぼけだけを取る。空や雲は、柔らかいまま、少しはっきりさせる（faraway）
 引き直した後に、ぼかして縮めて入力と比べ、食い違う所は「きれい」の絵に戻す。鼻やほくろのような小さな印が消えたり、無い物が増えたりしない。
 もとの絵に線の無い輪郭へ、線を足すことはしない（物には効くが、顔では崩れる）。
 入力の 4 倍の細かさで描いてから、頼まれた大きさにする。絵の外の物（学習済みのモデルや、ほかの絵）は使わない。
@@ -38,7 +38,7 @@ class Way(KR.Way):
     """描く前に決めること：kirei の Way に、「くっきり」の分を足した物"""
     much: float = 1.                     # 線をどれだけ引き直すか（0〜1。0 は「きれい」のまま）
     back: bool = True                    # 最初からぼけている背景も直すか
-    far: np.ndarray | None = None        # 背景のぼけの地図（絵と同じ大きさ。ぼけた所か 0〜1, その幅）。None：描く時に、その絵から読む
+    far: np.ndarray | None = None        # 背景のぼけの地図（絵と同じ大きさ。ぼけた所か 0〜1, その幅, 境のある物か 0〜1）。None：描く時に、その絵から読む
 
 
 def behind(rgba: np.ndarray, way: Way) -> Way:
@@ -135,14 +135,14 @@ def enlarge(rgba: np.ndarray, size: tuple[int, int], teach: np.ndarray | None = 
 
     def over(out, f, dirt, ends, letters, threads):
         """K 倍に描いた「きれい」の絵の、上から描く。letters：字のある所（0〜1、入力の大きさ）"""
-        (h, w), far, wide = f.shape[:2], 0., None
+        (h, w), far, wide, hard = f.shape[:2], 0., None, None
         if way.back:
-            far, wide = faraway.find(f, dirt.blur, dirt.noise) if way.far is None else cv2.split(KR._resize(way.far, (w, h), cv2.INTER_AREA))
+            far, wide, hard = faraway.find(f, dirt.blur, dirt.noise) if way.far is None else cv2.split(KR._resize(way.far, (w, h), cv2.INTER_AREA))
             told["far"] = round(float(far.mean()), 3)
         where = way.much * np.minimum(clean(f), 1 - (far if letters is None else np.maximum(far, letters)))
         told["strokes"] = round(float(where.mean()), 3)
         if where.any():
             _strokes(out, f, dirt, ends[0], where, threads)
-        return faraway.mend(out, f, far, wide, dirt.noise, threads) if way.back and far.any() else out
+        return faraway.mend(out, f, far, wide, hard, dirt.noise, threads) if way.back and far.any() else out
     out, how = KR.enlarge(rgba, size, None, text, way, threads, over)
     return out, {**how, **told}

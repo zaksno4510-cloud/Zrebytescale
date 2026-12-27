@@ -4,7 +4,9 @@
 場所ごとにぼけの幅を読んで、ぼけた所だけを、その幅で解く。線は足さない（無い線を足すと、背景が人物より目立つ）。
   1. ぼけの地図   縁の 1 点ごとに、2 つの細かさで見た傾きの比からぼけの幅を読み、同じ物の中へ広げる（widths・spread）
   2. 分ける       ぼけた所（背景）と、はっきりした所（人物）。小さな島（ほおの赤みや、やわらかい影など）は、ぼけと見ない（find）
-  3. 直す         人物を抜いて、まわりの色で埋めた絵にする。ぼけが LEFT px になるまで縮めてから解いて、境を立て、もとの大きさへ戻す（mend）
+  3. 物か、空か   空や雲は、もともと柔らかい。境を立てると、ろうが溶けたような形になるので、分けておく（solid）
+  4. 直す         人物を抜いて、まわりの色で埋めた絵にする。物は、ぼけが LEFT px になるまで縮めてから解いて、境を立て、もとの大きさへ戻す（mend）。
+                  空や雲は、形を変えずに、ぼけを少し戻すだけ（ease）
 ぼけの幅を大きく読み違えると、縁に輪が出る。迷ったら小さい方に読む。
 """
 from __future__ import annotations
@@ -29,6 +31,8 @@ NEAR = .5                                                    # 描く大きさ�
 BEYOND, CLEAR = 2.5, 6.                                      # ぼけた所を、幅の何倍だけ外へ広げるか（にじんだ色を残さないため）。0〜255：そこで止まる、はっきりした縁の強さ
 AWAY = 15                                                    # px：はっきりした縁の両側の、この幅の中へは広げない（人物のふちに、輪が出るため）
 EVEN = 24                                                    # px：ぼけの幅をならす広さ（奥行きで決まる物なので、ゆっくりしか変わらない）
+DARK, AROUND = (.45, .56), 16                                # 絵の白さに対する、縁の暗い側の明るさ：これより暗ければ物、明るければ空や雲。px：それをならす広さ
+BACK, FINE = 1.6, .3                                         # 空や雲の直し方：ぼけの幅で見た濃淡を、どれだけ強めるか。幅のこの割合より細かい物（ざらつき）は強めない
 
 
 def _slope(y, s):
@@ -87,10 +91,19 @@ def blurmap(rgb: np.ndarray, out: np.ndarray, sure: np.ndarray, p: float = 1.5) 
     return np.maximum(m, 1e-4) ** (-1 / p)
 
 
-def find(rgb: np.ndarray, blur: float = 0., noise: float = 1.) -> tuple[np.ndarray, np.ndarray]:
-    """(ぼけた背景か 0〜1, そこのぼけの幅 px)。blur：絵ぜんたいのぼけ"""
+def solid(rgb: np.ndarray, far: np.ndarray, sure: np.ndarray) -> np.ndarray:
+    """ぼけた所にあるのが、境のある物か 0〜1（空や雲は 0）。空は光る側なので、縁の暗い側も明るい。物は、どこかに暗い所がある"""
+    y = _filled(rgb, far > 0) @ LUMA
+    dark = cv2.erode(soft(y, 1.), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (13, 13)))
+    t = np.clip((DARK[1] - dark / max(float(np.percentile(np.float32(rgb) @ LUMA, 98)), 1.)) / (DARK[1] - DARK[0]), 0, 1)
+    w = np.float32(np.where(far > .5, sure, 0))
+    return soft(np.float32(t * t * (3 - 2 * t) * w), AROUND) / np.maximum(soft(w, AROUND), 1e-3)
+
+
+def find(rgb: np.ndarray, blur: float = 0., noise: float = 1.) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(ぼけた背景か 0〜1, そこのぼけの幅 px, 境のある物か 0〜1)。blur：絵ぜんたいのぼけ"""
     if min(rgb.shape[:2]) < 32:
-        return np.zeros(rgb.shape[:2], np.float32), np.ones(rgb.shape[:2], np.float32)
+        return np.zeros(rgb.shape[:2], np.float32), np.ones(rgb.shape[:2], np.float32), np.zeros(rgb.shape[:2], np.float32)
     out, sure = widths(np.float32(rgb) @ LUMA, noise)
     m = soft(blurmap(rgb, out, sure), 2.)
     L = np.log(np.maximum(m, .5))
@@ -106,11 +119,12 @@ def find(rgb: np.ndarray, blur: float = 0., noise: float = 1.) -> tuple[np.ndarr
     w = np.where((lab > 0) & (st[:, 4] < HOLE)[lab], 1, w).astype(np.float32)
     far, wide = np.clip((w - .5) / .35, 0, 1), np.exp(soft(w * L, EVEN) / np.maximum(soft(w, EVEN), 1e-3))
     if not (far > .5).any():
-        return far, wide
+        return far, wide, np.zeros_like(far)
     near = np.clip(2 * BEYOND - cv2.distanceTransform(np.uint8(far <= .5), cv2.DIST_L2, 5) * 2 / wide, 0, 1)     # ぼけた縁の向こう側（平らな壁など）にも、にじんだ色がある
     keen = cv2.dilate(np.uint8((sure > CLEAR) & (left(out) < SOFT[0])), np.ones((AWAY, AWAY), np.uint8)) > 0       # はっきりした縁（人物の輪郭）には、近づかない
     _, lab = cv2.connectedComponents(np.uint8((far > .5) | ((near > 0) & ~keen)))
-    return np.maximum(far, soft(np.float32(near * (np.isin(lab, np.unique(lab[far > .5])) & (lab > 0))), 1.)), wide
+    far = np.maximum(far, soft(np.float32(near * (np.isin(lab, np.unique(lab[far > .5])) & (lab > 0))), 1.))
+    return far, wide, solid(rgb, far, sure)
 
 
 def _filled(a, on):
@@ -144,9 +158,31 @@ def _clean(g, wide, noise, need, threads):
     return out
 
 
-def mend(out: np.ndarray, f: np.ndarray, far: np.ndarray, wide: np.ndarray, noise: float = 0., threads: int | None = None) -> np.ndarray:
-    """f を何倍かに描いた絵 out（uint8。書き換える）の、ぼけた所（find の far・wide）を、直した絵に入れ替える"""
+def ease(out: np.ndarray, far: np.ndarray, wide: np.ndarray) -> np.ndarray:
+    """何倍かに描いた絵 out（uint8。書き換える）の、ぼけた所の濃淡を、ぼけの幅で少し強める。形は変えず、まわりより明るく・暗くはしない（白いふちを出さない）"""
+    (h, w), k, L, V = far.shape, out.shape[1] // far.shape[1], np.log(np.clip(wide, LEVELS[0], LEVELS[-1])), np.log(LEVELS)
+    g = _filled(cv2.resize(out, (w, h), interpolation=cv2.INTER_AREA), far > 0)
+    more = np.zeros_like(g)
+    for i, q in enumerate(LEVELS):
+        t = far * np.float32(np.interp(L, V, np.eye(len(V))[i]))
+        if t.max() > 0:
+            e = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * int(1.5 * q) + 1,) * 2)
+            y = g + BACK * (soft(g, FINE * q) - soft(g, (1 + FINE ** 2) ** .5 * q))
+            more += (np.clip(y, cv2.erode(g, e), cv2.dilate(g, e)) - g) * t[..., None]
+    for r in range(0, h, 64):
+        a, b = max(r - 4, 0), min(r + 68, h)
+        d = cv2.resize(more[a:b], (w * k, (b - a) * k), interpolation=cv2.INTER_CUBIC)[(r - a) * k:(min(r + 64, h) - a) * k]
+        here = out[r * k:min(r + 64, h) * k]
+        here[:] = np.uint8(np.clip(np.rint(here + d), 0, 255))
+    return out
+
+
+def mend(out: np.ndarray, f: np.ndarray, far: np.ndarray, wide: np.ndarray, hard: np.ndarray, noise: float = 0., threads: int | None = None) -> np.ndarray:
+    """f を何倍かに描いた絵 out（uint8。書き換える）の、ぼけた所（find の far・wide・hard）を、直した絵に入れ替える"""
     L, k = np.log(wide), out.shape[1] // f.shape[1]
+    if (far * (1 - hard)).max() > 0:
+        ease(out, far, wide)
+    far = far * hard
     use = [q for q in LEVELS if ((np.abs(L - np.log(q)) < .2) & (far > .5)).mean() > .01]
     if not use:
         return out
