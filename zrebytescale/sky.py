@@ -106,7 +106,7 @@ class Seen:
     off: float = np.nan              # px：星の場所の、合わせた後の残り
     why: str = ""                    # 使わなかった時の理由
     bend: np.ndarray | None = None   # (10, 2)：レンズのゆがみ。基準の場所での 3 次の式で、move に足すずれ
-    real: np.ndarray | None = None   # (4, n, n)：ほんとうの星の形の、shape からの食い違い（1/FINE px ごと）。画面の場所での変わり方は _field の 4 項
+    real: np.ndarray | None = None   # (6, n, n)：ほんとうの星の形の、shape からの食い違い（1/FINE px ごと）。画面の場所での変わり方は _field の 6 項
     sums: tuple | None = None        # real を、ほかの写真とまとめて解くための数（_real）
     whole: float = 1.                # 食い違いまで入れた光の量（stars にはもう掛けてある）
     box: float = 1.                  # 光を受ける四角の大きさ（画素の間隔が 1。1 色だけを抜き出した写真では .5）
@@ -239,10 +239,11 @@ def read(a: np.ndarray, full: float | None = None, guess: tuple | None = None, t
     odd = lonely(a, bg, noise)
     sharp = odd.copy()
     e = np.float32(np.where(bad | odd, 0, np.nan_to_num(a) - bg))
-    at = _spots(e, noise, 1.2, 6.)[:MANY * 3]
+    most = int(np.clip(MANY * a.size / 1e6, MANY, 5 * MANY))             # 広い写真では、星を多く読む
+    at = _spots(e, noise, 1.2, 6.)[:most * 3]
     if len(at) < 3:                                                      # 星がとても細い写真では、星を宇宙線と間違えることがある
         e, sharp = np.float32(np.where(bad, 0, np.nan_to_num(a) - bg)), np.zeros_like(odd)
-        at = _spots(e, noise, .8, 8.)[:MANY * 3]
+        at = _spots(e, noise, .8, 8.)[:most * 3]
     if len(at) < 3:
         return Seen(mesh, noise, np.zeros((0, 4)), guess or (3., 3., 1., 0.), box=box, why="星が足りない")
     e = np.float32(np.nan_to_num(a) - bg)
@@ -267,7 +268,7 @@ def read(a: np.ndarray, full: float | None = None, guess: tuple | None = None, t
     good = wide <= np.quantile(wide, .4) * 1.15                          # 銀河・重なった星は太い
     pick = pick[good][:24]
     shape = guess or (2.5, 3., 1., 0.)
-    half = 7
+    half = 7 if guess is None else int(np.clip(np.ceil(2.5 * guess[0]), 5, 24))
     for turn in range(3):
         st = _Stamp(e, at[pick], half, sharp | bad, noise, box)
 
@@ -279,19 +280,20 @@ def read(a: np.ndarray, full: float | None = None, guess: tuple | None = None, t
             r = np.tanh(r / v / 6).ravel() * 6
             return r if tail is None else np.append(r, np.sqrt(len(r)) * TAIL * (q[1] - np.log(max(tail - 1.2, .1))))
         base = st.p.copy()
-        if turn == 0 and guess is None:                                  # 太さが大きく外れた所から始めると、動けなくなる。いちばん合う太さから始める
-            shape = min(((f, 3., 1., 0.) for f in np.geomspace(.6, 12, 11)), key=lambda v: float((rest([np.log(v[0]), np.log(1.8), 0., 0.]) ** 2).sum()))
+        if turn == 0:                                                    # 太さが大きく外れた所から始めると、動けなくなる。いちばん合う太さから始める
+            near = [(f, 3., 1., 0.) for f in np.geomspace(.6, 12, 11)] if guess is None else [(f * guess[0], *guess[1:]) for f in (.6, 1., 1.6)]
+            shape = min(near, key=lambda v: float((rest([np.log(v[0]), np.log(max(v[1] - 1.2, .1)), np.log(v[2]) * np.cos(2 * v[3]), np.log(v[2]) * np.sin(2 * v[3])]) ** 2).sum()))
         st.fit(shape, 5, .02)
         base = st.p.copy()
         q0 = [np.log(shape[0]), np.log(max(shape[1] - 1.2, .1)), np.log(shape[2]) * np.cos(2 * shape[3]), np.log(shape[2]) * np.sin(2 * shape[3])]
-        q = least_squares(rest, q0, diff_step=5e-3, max_nfev=12, bounds=([np.log(.4), np.log(.2), -1, -1], [np.log(20), np.log(12), 1, 1])).x
+        q = least_squares(rest, q0, diff_step=5e-3, max_nfev=12, ftol=1e-5, xtol=1e-4, bounds=([np.log(.4), np.log(.2), -1, -1], [np.log(20), np.log(12), 1, 1])).x
         shape = (float(np.exp(q[0])), float(1.2 + np.exp(q[1])), float(np.exp(np.hypot(q[2], q[3]))), float(np.arctan2(q[3], q[2]) / 2))
         want = int(np.clip(np.ceil(2.5 * shape[0]), 5, 24))
         if want == half:
             break
         half = want
     xy = np.rint(every[:, :2]).astype(int)
-    at = every[~burnt[xy[:, 1], xy[:, 0]]][:MANY]
+    at = every[~burnt[xy[:, 1], xy[:, 0]]][:most]
     real, sums = _real(e, at, every, shape, sharp | bad, noise, box)
     st = _Stamp(e, at, max(3, min(half, int(np.ceil(1.3 * shape[0])) + 1)), sharp | bad, noise, box)
     st.real = real
@@ -370,9 +372,9 @@ def _real(e: np.ndarray, at: np.ndarray, every: np.ndarray, shape: tuple, bad: n
 
 
 def _field(p: np.ndarray, size) -> np.ndarray:
-    """星の形の、画面の場所での変わり方：(1, 横, 縦, まん中からの遠さの二乗)。size：(縦, 横)"""
+    """星の形の、画面の場所での変わり方：2 次の式（1, 横, 縦, 横², 横×縦, 縦²）。size：(縦, 横)"""
     q = 2 * (np.atleast_2d(p) - (np.float64(size[::-1]) - 1) / 2) / max(size)
-    return np.column_stack([np.ones(len(q)), q, (q ** 2).sum(1)])
+    return np.column_stack([np.ones(len(q)), q, q[:, 0] ** 2, q[:, 0] * q[:, 1], q[:, 1] ** 2])
 
 
 def _share(seen: list[Seen]) -> None:
@@ -393,10 +395,10 @@ def _share(seen: list[Seen]) -> None:
         left = left + H[..., 1:, 1:] - H[..., 1:, :1] * H[..., :1, 1:] / top[..., None, None]
         right = right + G[..., 1:] - H[..., 1:, 0] * (G[..., 0] / top)[..., None]
         rest, freedom = rest + yy - G[..., 0] ** 2 / top, freedom + np.maximum(n - 1, 0)
-    size = np.trace(left, axis1=2, axis2=3)[..., None, None] / 3
-    inv = np.linalg.inv(left + np.eye(3) * (1e-3 * size + 1e-9))
+    size = np.trace(left, axis1=2, axis2=3)[..., None, None] / 5
+    inv = np.linalg.inv(left + np.eye(5) * (1e-3 * size + 1e-9))
     B = np.einsum("yxab,yxb->yxa", inv, right)
-    var = np.maximum(rest - (B * right).sum(-1), 0) / np.maximum(freedom - 3, 1)
+    var = np.maximum(rest - (B * right).sum(-1), 0) / np.maximum(freedom - 5, 1)
     wide = float(np.median([s.shape[0] for s in have]))
     mean = lambda a: cv2.GaussianBlur(np.float32(a), (0, 0), .4 * wide * FINE)                       # noqa: E731
 
@@ -404,14 +406,14 @@ def _share(seen: list[Seen]) -> None:
         """雑音に埋もれた所を弱める"""
         sure = mean(v * v) / np.maximum(mean(err2), 1e-14)
         return v * np.clip((sure - 3) / 3, 0, 1) * np.clip(1 - 1 / np.maximum(sure, 1), 0, 1)
-    slope = [calm(B[..., i], var * inv[..., i, i]) for i in range(3)]
-    if min(float(np.median(s.sums[3][s.sums[3] > 0])) if (s.sums[3] > 0).any() else 0 for s in have) * len(have) < 30:
-        slope = [np.zeros_like(slope[0])] * 3
+    slope = [calm(B[..., i], var * inv[..., i, i]) for i in range(5)]
+    if min(float(np.median(s.sums[3][s.sums[3] > 0])) if (s.sums[3] > 0).any() else 0 for s in have) * len(have) < 60:
+        slope = [np.zeros_like(slope[0])] * 5
     own = []
     for s in have:
         H, G, _, _ = s.sums
         top = np.maximum(big(H[..., 0, 0]), 1e-9)
-        own.append(((G[..., 0] - sum(H[..., 0, i + 1] * slope[i] for i in range(3))) / top, var / top))
+        own.append(((G[..., 0] - sum(H[..., 0, i + 1] * slope[i] for i in range(5))) / top, var / top))
     w = sum(1 / (e + 1e-12) for _, e in own)
     middle = sum(v / (e + 1e-12) for v, e in own) / w
     base = calm(middle, 1 / w)
@@ -788,6 +790,37 @@ def finest(w: _Waves, noise: np.ndarray, said: np.ndarray, keep: float = KEEP) -
     return float(out or 3.)
 
 
+def _held(w: _Waves, said: np.ndarray) -> np.ndarray:
+    """波ごとの、解いた値をどれだけ使うか（1：そのまま）。もっと細かい所は写っているのに、途中だけが消えている波（ピントのずれ）では、
+    ぼけのわずかな読み違いが何十倍にもなって、明るい星のまわりの波紋になる。そこだけを弱める"""
+    fy, fx = np.fft.fftfreq(w.n * w.k) * w.k, np.fft.fftfreq(w.m * w.k) * w.k
+    far = np.int32(np.hypot(fy[:, None], fx[None]) * 50)
+    P = np.sqrt(np.maximum(w.join(said), 0))
+    ring = np.sqrt(np.bincount(far.ravel(), (P * P).ravel()) / np.maximum(np.bincount(far.ravel()), 1))
+    top = np.maximum.accumulate(ring[::-1])[::-1]
+    if not (ring < .8 * top).any():
+        return np.ones_like(said)
+    return w.split(np.float32(np.clip((P / np.maximum(top[far], 1e-30) - .3) / .5, 0, 1)))
+
+
+def _known(seen: list[Seen], use: list, at: int) -> np.ndarray:
+    """何枚もで測った、明るい星の場所と明るさ（基準の座標の x, y, 明るさ）"""
+    base = seen[at].stars
+    if not len(base):
+        return np.zeros((0, 3))
+    where = (base[:, :2] - seen[at].move[:, 2]) @ np.linalg.inv(seen[at].move[:, :2]).T
+    all_ = [[v] for v in np.column_stack([where, base[:, 2] / seen[at].clear])]
+    for n in use:
+        s = seen[n]
+        if n == at or not len(s.stars):
+            continue
+        i, j = _pairs(where, s.stars[:, :2], s.move, 1.)
+        back = (s.stars[j, :2] - s.move[:, 2]) @ np.linalg.inv(s.move[:, :2]).T
+        for a, v in zip(i, np.column_stack([back, s.stars[j, 2] / s.clear])):
+            all_[a].append(v)
+    return np.array([np.median(v, 0) for v in all_ if len(v) >= max(1, .3 * len(use))]).reshape(-1, 3)
+
+
 # ---- 全体
 
 @dataclass
@@ -1014,6 +1047,7 @@ def combine(load, seen: list[Seen], at: int, size: tuple, k: int = 2, fwhm: floa
                 t = min(mine, key=lambda t: abs(spots[t][0] + spots[t][1] - H) + abs(spots[t][2] + spots[t][3] - W))
                 chosen = finest(w, *close(t))
             G = _round(w, chosen)
+            bright = _known(seen, use, at)
 
             def finish(t):
                 noise, said = close(t)
@@ -1021,7 +1055,15 @@ def combine(load, seen: list[Seen], at: int, size: tuple, k: int = 2, fwhm: floa
                 cy, cx = corner[t]
                 here = np.s_[(y0 - cy) * k:(y1 - cy) * k, (x0 - cx) * k:(x1 - cx) * k]
                 there = np.s_[y0 * k:y1 * k, x0 * k:x1 * k]
-                pic[there] = FT.ifft2(w.join(sky[t] * G)).real[here]                             # noqa: B023
+                hold = _held(w, said)
+                X = sky[t] * hold                                        # noqa: B023
+                if (hold < 1).any():                                     # 弱めた分は、何枚もで測った星の場所と明るさから埋める（弱めたままだと、それも波紋になる）
+                    q = bright[(np.abs(bright[:, 0] - cx - m / 2) < m / 2) & (np.abs(bright[:, 1] - cy - n / 2) < n / 2)] - [cx - .5 + .5 / k, cy - .5 + .5 / k, 0]        # noqa: B023
+                    fy, fx = np.fft.fftfreq(n * k) * k, np.fft.fftfreq(m * k) * k
+                    stars_ = (np.exp(-2j * np.pi * fy[:, None] * q[None, :, 1]) * q[None, :, 2] * k * k) @ np.exp(-2j * np.pi * fx[:, None] * q[None, :, 0]).T
+                    X = X + (1 - hold) * w.split(np.complex64(stars_))
+                    noise = noise * hold ** 2
+                pic[there] = FT.ifft2(w.join(X * G)).real[here]                                  # noqa: B023
                 n_used = np.maximum(sums[t].used, 0)                 # noqa: B023
                 n_fine = cv2.resize(n_used, (m * k, n * k), interpolation=cv2.INTER_NEAREST)[here]
                 used[there] = n_fine
@@ -1319,7 +1361,7 @@ def _there(sure: np.ndarray | None, move: np.ndarray | None) -> np.ndarray | Non
 
 
 def _again(a, s: Seen, full, box: float = 1., sure: np.ndarray | None = None) -> Seen:
-    q = read(a, full, None if sure is not None and len(sure) >= 3 else s.shape, box=box, sure=sure)
+    q = read(a, full, s.shape, box=box, sure=sure)
     q.move, q.off, q.why, q.bend = s.move, s.off, s.why, s.bend
     if not len(q.stars):
         q.shape = s.shape
