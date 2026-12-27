@@ -170,6 +170,41 @@ def fit(model: np.ndarray, k: float, corner, sure: np.ndarray, frame: np.ndarray
     return out
 
 
+def _moving(frames, at: int, box, reach: int):
+    """枠の中（2 倍の大きさ）の、止まった背景と違う所の重さ。道の模様や影の境ではなく、動く物を追うため。
+    物も背景も止まっている時・カメラごと動く時は、どこも同じ重さ。
+    返す物：重さ・背景（画面の上の明るさと色味。分からない時は None）"""
+    x, y, w, h = box
+    near = [f for f in (frames(at + int(i)) for i in np.unique(np.rint(np.linspace(-reach, reach, 11)))) if f is not None]
+    one = np.ones((h * 2, w * 2), np.float32)
+    if len(near) < 5:
+        return one, None
+    back = np.median(np.stack(near), 0)
+    gap = np.abs(np.float32(frames(at)) - back).max(2)
+    gap = cv2.GaussianBlur(np.float32(gap), (0, 0), 1)
+    low = np.median(gap)
+    apart = np.float32(np.clip(gap / (4 * low + 6) - 1, 0, 1))
+    apart = cv2.GaussianBlur(cv2.dilate(apart, np.ones((3, 3), np.uint8)), (0, 0), 1)[y:y + h, x:x + w]
+    if not .1 < apart.mean() < .95:
+        return one, None
+    return cv2.resize(.05 + .95 * apart, (w * 2, h * 2), interpolation=cv2.INTER_LINEAR), cv2.GaussianBlur(tinted(back), (0, 0), .7)
+
+
+def _leaps(m, sure, frame, box, many: int = 3) -> list:
+    """最初の 1 歩の当たり：となりのコマで、物がよく合う所をいくつか"""
+    x, y, w, h = box
+    far = max(4, min(w, h) // 3)
+    big = cv2.copyMakeBorder(np.float32(frame), far, far, far, far, cv2.BORDER_REPLICATE)[y:y + h + 2 * far, x:x + w + 2 * far]
+    small, heavy = (cv2.resize(np.float32(v), (w, h), interpolation=cv2.INTER_AREA) for v in (m, sure))
+    miss = cv2.matchTemplate(big, small, cv2.TM_SQDIFF, mask=np.dstack([heavy] * 3))
+    out = []
+    for _ in range(many):
+        v, u = np.unravel_index(int(np.argmin(miss)), miss.shape)
+        out.append(Way(np.float64([[1, 0, far - u], [0, 1, far - v]])))
+        miss[max(0, v - 2):v + 3, max(0, u - 2):u + 3] = np.inf
+    return out
+
+
 def follow(frames, at: int, box, reach: int):
     """見本のコマの枠の物を、前と後ろへ 1 コマずつ追う。返す物：{コマ: (動き, 外れ, 割合)}"""
     x, y, w, h = box
@@ -177,20 +212,36 @@ def follow(frames, at: int, box, reach: int):
     m = cv2.resize(cv2.GaussianBlur(g, (0, 0), .7)[y:y + h, x:x + w], None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
     v, u = np.mgrid[:h * 2, :w * 2]
     sure = np.float32(np.exp(-2 * (((u + .5) / w - 1) ** 4 + ((v + .5) / h - 1) ** 4)))                   # まん中ほど重く
+    apart, back = _moving(frames, at, box, reach)
+    sure = sure * apart
     out = {at: (Way(np.float64([[1, 0, 0], [0, 1, 0]])), 0., 1.)}
+
+    def empty(f, q):
+        """見つけたという場所が、見本の物より、だれもいない背景に似ているか（道の模様に張りついた迷子）"""
+        if back is None:
+            return False
+        A = cv2.invertAffineTransform(q[0].N) @ np.float64([[.5, 0, x - .25], [0, .5, y - .25], [0, 0, 1]])                # 見本（2 倍）の画素 → コマの画素
+        gap = cv2.warpAffine(f - back, A, (w * 2, h * 2), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderValue=0)
+        t = sure * cv2.warpAffine(np.ones(f.shape[:2], np.float32), A, (w * 2, h * 2), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderValue=0)
+        return float(np.sqrt((t * (gap ** 2).sum(2)).sum() / max(float(t.sum()), 1e-6))) < q[1]
+
     for way in (1, -1):
-        N, before = out[at][0], None
+        N, before, lost = out[at][0], None, 0
         for i in range(1, reach + 1):
             f = frames(at + way * i)
             if f is None:
                 break
             f = cv2.GaussianBlur(tinted(f), (0, 0), .7)
             guess = N if before is None else Way(2 * N.N - before.N)     # 同じ速さで動いているとして、当たりを付ける
-            best = min((fit(m, 2, (x, y), sure, f, q) for q in ((guess, N) if before is not None else (N,))), key=lambda r: r[1])
-            if not np.isfinite(best[1]) or best[2] < .35:
-                break
+            tries = [fit(m, 2, (x, y), sure, f, q) for q in ((guess, N) if before is not None else (N, *_leaps(m, sure, f, box)))]
+            best = min(tries, key=lambda r: r[1])
             before, N = N, best[0]
-            out[at + way * i] = best
+            if np.isfinite(best[1]) and best[2] >= .35 and not empty(f, best):
+                out[at + way * i], lost = best, 0
+                continue
+            N, lost = guess, lost + 1
+            if lost > 2:                               # 2 コマまでは、同じ速さで進んだとして待つ
+                break
     return out
 
 
