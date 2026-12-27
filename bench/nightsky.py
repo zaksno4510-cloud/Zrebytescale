@@ -1,6 +1,7 @@
 """夜空の連続写真（答えつき）：sky の試験と測り用。星・二重星・銀河・星雲を、ここで式から描く。実在の天体の写真は使わない。
 
     python bench/nightsky.py 出力フォルダ --frames 32          FITS の連番と、星の答えの表（答え.csv）を書き出す
+    python bench/nightsky.py --measure 16                      1 枚・ふつうの平均・sky を比べる（空を変えて 3 回の平均。数は枚数）
 
 1 枚ごとに変える物：望遠鏡の向き（1 画素より細かいずれと、わずかな回り）、大気のぼけ（太さ・ゆがみ）、うす雲（明るさ）、空の明るさの傾き、
 光の粒の雑音と読み出しの雑音、宇宙線、熱い画素（いつも同じ場所）、人工衛星の筋。
@@ -8,13 +9,14 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from scipy import fft as FT
 from scipy.special import gamma, kv
 
+sys.path[:0] = [str(Path(__file__).resolve().parent.parent)]
 GAIN = 1.5                # 電子 ÷ 数値
 
 
@@ -137,7 +139,50 @@ def _fine(M, m):
     return (np.linalg.inv(up) @ shift @ np.vstack([M, [0, 0, 1]]) @ up)[:2]
 
 
+def average(shots, k=2) -> np.ndarray:
+    """ふつうの重ね方：答えのずれで合わせて、補間で k 倍にし、外れた値を除いて平均する"""
+    import cv2
+    n = len(shots[0].photo) * k
+    up = np.float64([[1 / k, 0, .5 / k - .5], [0, 1 / k, .5 / k - .5], [0, 0, 1]])
+    a = np.stack([cv2.warpAffine((h.photo - np.median(h.photo)) / h.clear, h.move @ up, (n, n), flags=cv2.INTER_CUBIC | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REPLICATE) for h in shots])
+    m = np.median(a, 0)
+    s = 1.4826 * np.median(np.abs(a - m), 0) + 1e-6
+    ok = np.abs(a - m) < 3 * s
+    return np.float32((a * ok).sum(0) / np.maximum(ok.sum(0), 1))
+
+
+def judge(got, s: Sky) -> dict:
+    """got：(x, y, 明るさ) の表を、答えと比べる"""
+    from scipy.spatial import cKDTree
+    x = s.stars
+    d, j = cKDTree(got[:, :2]).query(x[:, :2])
+    alone = (d < 1) & (cKDTree(x[:, :2]).query(x[:, :2], 2)[0][:, 1] > 6) & (x[:, 2] > 3000)
+    pairs, apart = x[-12:], 0
+    for i in range(0, 12, 2):
+        e, k = cKDTree(got[:, :2]).query(pairs[i:i + 2, :2])
+        apart += bool(k[0] != k[1] and e.max() < .5)
+    return {"見つけた星": int((d < 1).sum()), "無い星": int((cKDTree(x[:, :2]).query(got[:, :2])[0] > 1.5).sum()), "場所の誤差": float(np.median(d[alone])), "分かれた二重星": apart}
+
+
+def measure(many: int) -> None:
+    from zrebytescale.sky import read, stack
+    rows = {}
+    for seed in range(3):
+        s = sky(192, seed=seed + 40, wide=False)
+        shots = [look(s, i, seed, trail=i % 11 == 5) for i in range(many)]
+        d = stack(lambda i: shots[i].photo[..., None], many, 2, 0)       # noqa: B023
+        a = read(average(shots)).stars
+        a = np.column_stack([(a[:, :2] + .5) / 2 - .5, a[:, 2]])
+        for name, got in (("1 枚", read(shots[0].photo).stars), ("ふつうの平均", a), ("sky", d.stars)):
+            rows.setdefault(name, []).append(judge(got, s))
+    for name, r in rows.items():
+        print(f"{name}　" + "　".join(f"{q} {np.mean([v[q] for v in r]):.3g}" for q in r[0]))
+    print(f"答え：星 {len(s.stars)} 個・二重星 6 組")
+
+
 def main() -> None:
+    if sys.argv[1:2] == ["--measure"]:
+        return measure(int((sys.argv + ["16"])[2]))
     from zrebytescale.skyfile import write_fits
     p = argparse.ArgumentParser(description="夜空の連続写真（答えつき）を作る")
     p.add_argument("out", type=Path)
