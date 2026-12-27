@@ -89,12 +89,12 @@ def _ceiling(v: np.ndarray, many: int) -> float | None:
     return None
 
 
-def _place(cards: dict, k: int) -> dict:
-    """空の上の場所（WCS）の見出しを、k 倍の細かさに直す"""
+def _place(cards: dict, k: int, corner: tuple = (0, 0)) -> dict:
+    """空の上の場所（WCS）の見出しを、k 倍の細かさと、左上が corner (横, 縦) の絵に直す"""
     out = {q: cards[q] for q in CARDS if q in cards}
     for q in ("CRPIX1", "CRPIX2"):
         if isinstance(cards.get(q), (int, float)):
-            out[q] = (float(cards[q]) - .5) * k + .5
+            out[q] = (float(cards[q]) - corner[q == "CRPIX2"] - .5) * k + .5
     for q in ("CD1_1", "CD1_2", "CD2_1", "CD2_2", "CDELT1", "CDELT2"):
         if isinstance(cards.get(q), (int, float)):
             out[q] = float(cards[q]) / k
@@ -117,13 +117,14 @@ def _apart(a: np.ndarray, err: np.ndarray, stars: np.ndarray, fwhm: float) -> tu
         disc[y0:y1, x0:x1] = np.maximum(disc[y0:y1, x0:x1], far < r + 1 if peak > 30 else np.clip((r + 1 - far) / 2, 0, 1))        # 明るい星は、裾の途中で切っても段が付かないよう、丸ごと戻す
     hole = (disc > 0) | ~free
     a[hole] = 0
-    out, left, s = a.copy(), hole.copy(), 1.5 * fwhm
+    out, left, s, w = a.copy(), hole.copy(), 1.5 * fwhm, np.float32(~hole)
     while left.any() and s < 4 * max(disc.shape):                        # 近い空から順に埋める
-        w = np.float32(~hole)
-        near = cv2.GaussianBlur(w, (0, 0), s)
+        q = max(1, int(s / 4))                                           # 大きくならす時は、縮めた絵で
+        soft = lambda v: cv2.resize(cv2.GaussianBlur(cv2.resize(v, None, fx=1 / q, fy=1 / q, interpolation=cv2.INTER_AREA) if q > 1 else v, (0, 0), s / q), v.shape[::-1], interpolation=cv2.INTER_LINEAR)         # noqa: B023, E731
+        near = soft(w)
         ok = left & (near > .1)
         for c in range(a.shape[2]):
-            out[..., c][ok] = (cv2.GaussianBlur(a[..., c], (0, 0), s) / np.maximum(near, 1e-4))[ok]
+            out[..., c][ok] = (soft(a[..., c]) / np.maximum(near, 1e-4))[ok]
         left &= ~ok
         s *= 1.6
     return out, disc
@@ -134,7 +135,7 @@ def calm(pic: np.ndarray, err: np.ndarray, stars: np.ndarray, fwhm: float, most:
 
     使うのは元の絵の層だけなので、無い形は作られない（à trous：Holschneider ほか 1989 の、2 倍ずつ広げるならし）"""
     rough = np.nan_to_num(np.float32(err.mean(2)), nan=np.inf)
-    usual = max(float(np.median(rough)), 1e-12)
+    usual = max(float(np.median(rough[np.isfinite(rough)])), 1e-12)
     rough = np.clip(rough, .3 * usual, 10 * usual)                       # 場所ごとの雑音（写真の少ない端では大きい）
     sky, disc = _apart(np.float32(pic), rough, stars, fwhm)
     out, rest = np.zeros_like(sky), sky
@@ -179,10 +180,12 @@ def look(pic: np.ndarray, err: np.ndarray, stars: np.ndarray, fwhm: float) -> np
     wide = max(1.4826 * float(np.median(np.abs(v - np.median(v)))), .1 * dim)   # ならした後の、空の揺れ：これを基準に持ち上げる
     z = np.clip((a + 1.5 * wide) / (high - low + 1.5 * wide), 0, None)
     soft = max((high - low) / (4 * wide), 5.)
-    return np.uint8(np.rint(np.clip(np.arcsinh(z * soft) / np.arcsinh(soft), 0, 1) * 255))
+    out = np.uint8(np.rint(np.clip(np.arcsinh(z * soft) / np.arcsinh(soft), 0, 1) * 255))
+    out[~np.isfinite(pic).all(2)] = 0                                    # 1 枚も写していない所は、黒
+    return out
 
 
-def run(items, out, k: int = 2, at: int | None = None, dark=None, flat=None, bias=None, fwhm: float | None = None, full: float | None = None, gain: float = 0., bayer: str | None = None, say=print) -> dict:
+def run(items, out, k: int = 2, at: int | None = None, dark=None, flat=None, bias=None, fwhm: float | None = None, full: float | None = None, gain: float = 0., bayer: str | None = None, wide: bool = False, say=print) -> dict:
     began, out = time.monotonic(), Path(out)
     files = gather(items)
     if out.suffix.lower() not in OUT:
@@ -230,21 +233,21 @@ def run(items, out, k: int = 2, at: int | None = None, dark=None, flat=None, bia
         if what != last[0] or much > last[1] and (time.monotonic() - last[2] > 5 or much == 100):
             last[:] = what, much, time.monotonic()
             say(f"  {what} {much} %")
-    d = stack(load, len(all_), k, at, fwhm, None, gain, told=told, bayer=bayer)
+    d = stack(load, len(all_), k, at, fwhm, None, gain, told=told, bayer=bayer, wide=wide)
     ref, _ = all_[d.at]
     used = [i for i, s in enumerate(d.seen) if s.move is not None]
     names = [p.path.name + (f"[{j}]" if p.many > 1 else "") for p, j in all_]
     if out.suffix.lower() in F.FITS:
-        cards = {**_place(ref.cards, k), "NCOMBINE": (len(used), "frames used"), "ZSCALE": (k, "finer than the frames"), "ZFWHM": (round(d.fwhm * k, 3), "px, round Gaussian blur of this picture")}
+        cards = {**_place(ref.cards, k, d.corner), "NCOMBINE": (len(used), "frames used"), "ZSCALE": (k, "finer than the frames"), "ZFWHM": (round(d.fwhm * k, 3), "px, round Gaussian blur of this picture")}
         F.write_fits(out, {"SCI": d.picture, "ERR": d.error, "USED": d.used, "SCORE": d.score}, cards, [f"zrebytescale {__version__} sky", "SCI: same units as the reference frame, per input pixel", "ERR: 1 sigma of SCI. USED: frames used. SCORE: S/N of a star here"])
     else:
         F.write_picture(out, d.picture, min(float(np.nanpercentile(d.picture, .01)), 0.))
-    v = look(d.picture, d.error, np.column_stack([(d.stars[:, :2] + .5) * k - .5, d.stars[:, 2]]) if len(d.stars) else np.zeros((0, 3)), d.fwhm * k)
+    v = look(d.picture, d.error, np.column_stack([(d.stars[:, :2] - d.corner + .5) * k - .5, d.stars[:, 2]]) if len(d.stars) else np.zeros((0, 3)), d.fwhm * k)
     cv2.imencode(".png", v[..., ::-1] if v.shape[2] == 3 else v)[1].tofile(beside["look"])
     with open(beside["stars"], "w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f)
         w.writerow(["x（基準の写真）", "y（基準の写真）", "x（できた絵）", "y（できた絵）", "明るさ", "明るさの誤差", "雑音の何倍"])
-        w.writerows([f"{x:.3f}", f"{y:.3f}", f"{(x + .5) * k - .5:.3f}", f"{(y + .5) * k - .5:.3f}", f"{b:.6g}", f"{e:.3g}", f"{s:.1f}"] for x, y, b, e, s, _ in d.stars)
+        w.writerows([f"{x:.3f}", f"{y:.3f}", f"{(x - d.corner[0] + .5) * k - .5:.3f}", f"{(y - d.corner[1] + .5) * k - .5:.3f}", f"{b:.6g}", f"{e:.3g}", f"{s:.1f}"] for x, y, b, e, s, _ in d.stars)
     with open(beside["frames"], "w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f)
         w.writerow(["写真", "使った", "星の数", "星の太さ（px）", "雑音", "明るさ（基準＝1）", "横のずれ", "縦のずれ", "合わせた後の残り（px）", "使わなかった理由"])
@@ -252,18 +255,22 @@ def run(items, out, k: int = 2, at: int | None = None, dark=None, flat=None, bia
             on = s.move is not None
             w.writerow([n, "はい" if on else "いいえ", len(s.stars), f"{s.shape[0]:.2f}", f"{s.noise:.4g}", f"{s.clear:.3f}" if on else "", *([f"{q:.3f}" for q in s.move[:, 2]] if on else ["", ""]), f"{s.off:.3f}" if on else "", s.why])
     one = d.seen[d.at]
-    return {"out": str(out), "beside": {q: str(p) for q, p in beside.items()}, "frames": len(all_), "used": len(used), "left": [(names[i], s.why) for i, s in enumerate(d.seen) if s.move is None], "at": names[d.at],
+    mid = np.float64([(size[1] - 1) / 2, (size[0] - 1) / 2])
+    away = np.ptp([np.linalg.inv(s.move[:, :2]) @ (mid - s.move[:, 2]) for s in d.seen if s.move is not None], axis=0) / size[1::-1]      # 写真の向きの散らばり（写真の幅・高さに対する割合）
+    return {"wide": wide, "away": float(away.max()), "out": str(out), "beside": {q: str(p) for q, p in beside.items()}, "frames": len(all_), "used": len(used), "left": [(names[i], s.why) for i, s in enumerate(d.seen) if s.move is None], "at": names[d.at],
             "stars": len(d.stars), "stars_one": len(one.stars), "fwhm": round(d.fwhm, 2), "fwhm_one": round(one.shape[0], 2), "size": d.picture.shape[1::-1], "full": None if full is None else sorted({round(float(v), 1) for v in full.ravel() if np.isfinite(v)}), "bayer": bayer, "seconds": round(time.monotonic() - began, 1)}
 
 
 def run_cli(a) -> int:
     try:
-        got = run(a.items, a.out, a.scale, a.at, a.dark, a.flat, a.bias, a.fwhm, a.full, a.gain or 0., a.bayer, say=lambda t: print(t, file=sys.stderr, flush=True))
+        got = run(a.items, a.out, a.scale, a.at, a.dark, a.flat, a.bias, a.fwhm, a.full, a.gain or 0., a.bayer, a.wide, say=lambda t: print(t, file=sys.stderr, flush=True))
     except (SkyError, F.SkyFileError) as error:
         print(f"sky: {error}")
         return 2
     print(f"{got['used']} 枚を重ねました（基準：{got['at']}）　{got['size'][0]}×{got['size'][1]} px　{got['seconds']} 秒　→ {got['out']}")
     print(f"見つけた星 {got['stars']} 個（基準の写真 1 枚だけでは {got['stars_one']} 個）　星の太さ {got['fwhm_one']} → {got['fwhm']} px（元の画素で）")
+    if not got["wide"] and got["away"] > .15:
+        print(f"向きの違う写真です（いちばん離れた 2 枚で、写真の幅の {100 * got['away']:.0f} %）。--wide を付けると、全部の範囲を 1 枚の広い空につなぎます")
     for name, why in got["left"][:12]:
         print(f"  使わなかった写真：{name}（{why}）")
     if len(got["left"]) > 12:
@@ -276,6 +283,7 @@ def arguments(p) -> None:
     p.add_argument("-o", "--out", type=Path, required=True, help="書く名前（fits がおすすめ。雑音・使えた枚数・星の見つけやすさの地図も入る。tif・png は 16 ビット）")
     p.add_argument("--scale", type=int, default=2, help="細かさ（1〜3、既定 2）")
     p.add_argument("--at", type=int, help="基準にする写真の番号（0 から。省くと、いちばんよく写った物）")
+    p.add_argument("--wide", action="store_true", help="向きを変えて写した写真をつなぎ、全部の写真の範囲を 1 枚の広い空にする（省くと、基準の写真の範囲だけ）")
     p.add_argument("--dark", type=Path, nargs="+", help="暗い写真（ふたをして、同じ時間で写した物）。フォルダでもよい")
     p.add_argument("--flat", type=Path, nargs="+", help="平らな写真（むらを直すための、一様に明るい写真）")
     p.add_argument("--bias", type=Path, nargs="+", help="読み出しだけの写真（平らな写真からも引く）")

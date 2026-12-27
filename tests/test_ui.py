@@ -146,6 +146,9 @@ def test_stacking_and_what_went_wrong(page, tmp_path):
     assert job["state"] == "完了" and job["made"][0]["name"] == "s0_合成2倍.png", job
     bad = page.job({"tab": "stack", "items": ids, "how": "sky", "scale": 2})
     assert bad["state"] == "エラー" and bad["said"] and "Traceback" not in "".join(bad["said"])   # 星が無い：わけを日本語で
+    assert "--wide" not in page.desk.jobs[bad["id"]].command
+    wide = page.job({"tab": "stack", "items": ids, "how": "sky", "scale": 1, "wide": True})
+    assert "--wide" in page.desk.jobs[wide["id"]].command                # 出力範囲：全画像の範囲
     assert page.ask("/api/run", {"tab": "stack", "items": ids[:1]})[0] == 400
     assert page.ask("/api/path", {"tab": "stack", "path": str(tmp_path / "無い")})[0] == 400
     assert all((folder / f"s{k}.png").exists() for k in range(4))

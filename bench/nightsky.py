@@ -132,6 +132,33 @@ def look(s: Sky, i: int, seed=0, fwhm=3., vary=.18, sky_level=300., read=6., tur
     return Shot(np.float32(np.round(a)), M, w, clear, bad)
 
 
+def part(s: Sky, middle, side: int, seed=0, fwhm=3., uneven=0., turn=.3, sky_level=300., read=6., rays=3) -> Shot:
+    """広い空のうち、middle (x, y) をまん中にした side px 角だけの写真（向きを変えて撮った写真）。uneven：すみほど暗くなる量。move は、空の座標 → 写真"""
+    r, m = np.random.default_rng((seed, 77)), 16
+    N, t = side + 2 * m, np.deg2rad(r.normal(0, turn))
+    q = np.float64([[np.cos(t), -np.sin(t)], [np.sin(t), np.cos(t)]])
+    M = np.column_stack([q, (side - 1) / 2 - q @ np.float64(middle)])
+    w, clear = fwhm * np.exp(r.normal(0, .08)), 1 - .2 * r.random() ** 2
+    fy, fx = np.fft.fftfreq(N * 2)[:, None] * 2, np.fft.rfftfreq(N * 2)[None] * 2
+    at = s.stars[:, :2] @ M[:, :2].T + M[:, 2] + m
+    on = ((at > -8) & (at < N + 8)).all(1)
+    at, amount = at[on], s.stars[on, 2] * clear
+    F = (np.exp(-2j * np.pi * fy[:, 0][None] * at[:, 1:2]) * amount[:, None]).T @ np.exp(-2j * np.pi * fx[0][None] * at[:, :1])
+    a = np.fft.irfft2(F * moffat(fy, fx, w, 3., 1.04, r.uniform(0, 3)) * np.sinc(fy) * np.sinc(fx), (2 * N, 2 * N))[::2, ::2][m:m + side, m:m + side] * 4
+    if s.wide.any():                                                     # 広がった光は、星の太さよりずっとなめらかな物だけ
+        import cv2
+        soft = cv2.resize(s.wide, None, fx=1 / FINE, fy=1 / FINE, interpolation=cv2.INTER_AREA)
+        a = a + cv2.warpAffine(soft, M, (side, side), flags=cv2.INTER_LINEAR) * clear
+    y, x = np.mgrid[:side, :side] / side - .5
+    a = a + sky_level * (1 + .02 * r.normal()) * (1 + .01 * r.normal() * x + .01 * r.normal() * y) - 4 * uneven * ((x - .05) ** 2 + (y + .08) ** 2)
+    a = (r.poisson(np.maximum(a, 0) * GAIN) + r.normal(0, read, a.shape)) / GAIN
+    bad = np.zeros((side, side), bool)
+    for y, x in r.integers(0, side, (rays, 2)):
+        a[y, x] += r.uniform(300, 4000)
+        bad[y, x] = True
+    return Shot(np.float32(np.round(a)), M, w, clear, bad)
+
+
 def _fine(M, m):
     """基準の座標 → 写真の座標 の動きを、1/FINE px の面どうしの動きに直す（余白 m px）"""
     up = np.float64([[1 / FINE, 0, .5 / FINE - .5], [0, 1 / FINE, .5 / FINE - .5], [0, 0, 1]])

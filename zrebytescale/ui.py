@@ -51,6 +51,7 @@ WORDS = NAMES + (                                                       # 命令
     (r"偶数番目と奇数番目のコマを別々に重ねても同じ模様が出た細かさ：(.*?)の (\d+) % まで", r"再現性を確認できた解像度：\1の \2 %"),
     (r"^(\d+) 枚を重ねました（基準：(.*?)）　(\S+ px)　.*$", r"使用画像：\1 件（基準：\2）　出力解像度：\3"),
     (r"見つけた星 (\d+) 個（基準の写真 1 枚だけでは (\d+) 個）　星の太さ (\S+) → (\S+) px（元の画素で）", r"検出した恒星：\1 個（単一画像では \2 個）　星像の幅：\3 → \4 px"),
+    (r"^向きの違う写真です（.*?の (\d+) %）.*$", r"撮影範囲の異なる画像が含まれています（最大で画像幅の \1 %）。出力範囲を「全画像の範囲」にすると、1 枚の広い画像につなぎます"),
     (r"^(\d+×\d+) → (\d+×\d+ px)（([\d.]+) 倍(.*?)）　→ .*$", r"\1 → \2（\3 倍\4）"),
     (r"^できた絵 (\d+) 枚.*$", r"出力画像：\1 件"), (r"^(\d+) 行を描き直しました　(\S+ px)　.*$", r"修復した行数：\1　出力解像度：\2"),
     (r"合い具合 ([\d.]+)", r"一致度 \1"), (r"← 低めです。字・書体・枠のどれかが違うかもしれません（.*?）", "（一致度が低めです。文字または範囲をご確認ください）"),
@@ -95,6 +96,7 @@ class Job:
     done: int = 0
     total: int = 1
     base: str = ""                                                       # 重ねる時に基準にした絵（処理前として見せる）
+    wide: bool = False                                                   # つないだ広い絵（処理前の絵とは、写っている範囲が違う）
     now: str = ""                                                        # 今していること
     said: list = field(default_factory=list)                             # 結果の説明
     logs: list = field(default_factory=list)
@@ -423,7 +425,8 @@ class Desk:
                 kind = q.get("kind") if q.get("kind") in ("fits", "tif", "png") else "png"
                 job.title = f"{stem}_{'恒星合成' if how == 'sky' else '月惑星合成'}.{kind}"
                 job.command = [how, *files, "-o", str(room / job.title), "--scale", size("scale", 1, 3, 2 if how == "sky" else 1)]
-                job.command += ["--best", size("best", 5, 100, 100)] if how == "moon" else []
+                job.command += ["--best", size("best", 5, 100, 100)] if how == "moon" else ["--wide"] if q.get("wide") else []
+                job.wide = "--wide" in job.command
             else:
                 raise UiError("対応していない合成方法です")
         with self.bell:
@@ -561,7 +564,7 @@ class Desk:
         with self.lock:
             return {"version": __version__, "out": str(self.out),
                     "items": [{"id": i.id, "tab": i.tab, "name": i.name, "w": i.size[0], "h": i.size[1], "many": i.many, "film": i.path.suffix.lower() in SKY + F.FILM} for i in self.items.values()],
-                    "jobs": [{"id": j.id, "tab": j.tab, "items": j.items, "title": j.title, "state": j.state, "done": j.done, "total": j.total, "now": j.now, "said": [t for t in map(formal, j.said) if t][-12:], "box": j.box, "at": j.at, "base": j.base, "into": j.into,
+                    "jobs": [{"id": j.id, "tab": j.tab, "items": j.items, "title": j.title, "state": j.state, "done": j.done, "total": j.total, "now": j.now, "said": [t for t in map(formal, j.said) if t][-12:], "box": j.box, "at": j.at, "base": j.base, "wide": j.wide, "into": j.into,
                               "made": [{"name": m[0], "of": m[2]} for m in j.made], "seconds": j.took or (round(time.monotonic() - j.began, 1) if j.began else 0)} for j in self.jobs.values()]}
 
     def save_to(self, text: str) -> None:

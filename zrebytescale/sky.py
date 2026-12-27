@@ -118,6 +118,7 @@ class Seen:
     off: float = np.nan              # px：星の場所の、合わせた後の残り
     why: str = ""                    # 使わなかった時の理由
     bend: np.ndarray | None = None   # (10, 2)：レンズのゆがみ。基準の場所での 3 次の式で、move に足すずれ
+    base: np.ndarray | None = None   # bend の式の原点（基準の座標での、この写真のまん中 − 基準の写真のまん中。省くと 0）
     real: np.ndarray | None = None   # (6, n, n)：ほんとうの星の形の、shape からの食い違い（1/FINE px ごと）。画面の場所での変わり方は _field の 6 項
     sums: tuple | None = None        # real を、ほかの写真とまとめて解くための数（_real）
     over: np.ndarray | None = None   # まん中が振り切れた星（場所と明るさは、振り切れていない裾から読んだ物。合わせには使わない）
@@ -521,6 +522,11 @@ def _bend(p: np.ndarray, r: np.ndarray, w: np.ndarray, size) -> np.ndarray | Non
     return fit(np.ones(len(p), bool)) if np.median(left) < .85 * np.median(before) else None
 
 
+def _curve(s: Seen, p: np.ndarray, size):
+    """基準の座標の場所 p での、レンズのゆがみ（この写真の座標でのずれ）"""
+    return 0. if s.bend is None else _cubic(p if s.base is None else p - s.base, size) @ s.bend
+
+
 # ---- 合わせる
 
 def _triangles(p: np.ndarray, most: int = 45) -> tuple[np.ndarray, np.ndarray]:
@@ -622,18 +628,73 @@ def match(ref: np.ndarray, got: np.ndarray, wide: float) -> tuple[np.ndarray, np
     return M, i, j
 
 
-def together(seen: list[Seen], at: int, size: tuple) -> np.ndarray:
-    """全部の写真を合わせる。返り値：基準の座標での、星の場所（何枚もの平均）と明るさ (x, y, 明るさ)"""
+def _chain(seen: list[Seen], at: int) -> None:
+    """基準と重ならない写真を、もう合っている写真を順にたどって合わせる（広い空）"""
+    on, left = [n for n, s in enumerate(seen) if s.move is not None], [n for n, s in enumerate(seen) if s.move is None and len(s.stars) >= 3]
+    fresh = on
+    while left and fresh:
+        added = []
+        for n in left:
+            s, best = seen[n], None
+            for m in fresh:
+                got = match(seen[m].stars, s.stars, max(seen[m].shape[0], s.shape[0]))
+                if got is not None and (best is None or len(got[1]) > len(best[1])):
+                    best = (*got, m)
+                    if len(got[1]) >= .6 * min(len(s.stars), len(seen[m].stars)):
+                        break
+            if best is not None and len(best[1]) >= 5:
+                s.move = (np.vstack([best[0], [0, 0, 1]]) @ np.vstack([seen[best[3]].move, [0, 0, 1]]))[:2]
+                s.why = ""
+                added.append(n)
+        left, fresh = [n for n in left if n not in added], added
+
+
+def _union(seen: list[Seen], at: int) -> tuple[np.ndarray, dict]:
+    """全部の写真の星を、基準の座標の 1 つの表にまとめる：(表, 写真 → (表の番号, 写真の星の番号))"""
+    base = seen[at].stars.copy()
+    middle = [np.linalg.inv(s.move[:, :2]) @ (seen[at].stars[:, :2].mean(0) - s.move[:, 2]) if s.move is not None and len(s.stars) else None for s in seen]
+    order = sorted((n for n, q in enumerate(middle) if q is not None), key=lambda n: float(np.linalg.norm(middle[n] - middle[at])))         # 基準に近い写真から
+    for n in order:
+        s = seen[n]
+        got = s.stars.copy()
+        got[:, :2] = (s.stars[:, :2] - s.move[:, 2]) @ np.linalg.inv(s.move[:, :2]).T
+        i, j = _pairs(base[:, :2], got[:, :2], np.eye(2, 3), 1.5)
+        c = float(np.median(got[j, 2] / base[i, 2])) if len(i) else 1.
+        new = np.setdiff1d(np.arange(len(got)), j)
+        if len(new):
+            new = new[cKDTree(base[:, :2]).query(got[new, :2])[0] > 3.]
+        got[:, 2:] /= c
+        base = np.vstack([base, got[new]])
+    return base, {n: _pairs(base[:, :2], seen[n].stars[:, :2], seen[n].move, 1.5) for n in order}
+
+
+def together(seen: list[Seen], at: int, size: tuple, wide: bool = False) -> np.ndarray:
+    """全部の写真を合わせる。返り値：基準の座標での、星の場所（何枚もの平均）と明るさ (x, y, 明るさ)。wide：基準と重ならない写真も、ほかの写真をたどって合わせる"""
     ref = seen[at]
     base = ref.stars.copy()
     links = {}
     for n, s in enumerate(seen):
+        s.move, s.bend, s.base = None, None, None
         got = (np.eye(2, 3), np.arange(len(base)), np.arange(len(base))) if n == at else match(base, s.stars, max(ref.shape[0], s.shape[0])) if len(s.stars) else None
         if got is None:
             s.why = s.why or "星の並びが、基準の写真と合わない"
             continue
         links[n] = got[1:]
         s.move, s.why = got[0], ""
+    if not wide:
+        return _settle(seen, at, size, base, links, False)
+    _chain(seen, at)
+    for _ in range(2):                                                   # 合わせ直すと、同じ星がより確かに分かるので、表も作り直す
+        out = _settle(seen, at, size, *_union(seen, at), True)
+    return out
+
+
+def _settle(seen: list[Seen], at: int, size: tuple, base: np.ndarray, links: dict, wide: bool) -> np.ndarray:
+    mid = (np.float64(size[::-1]) - 1) / 2
+    if wide:
+        for n in links:
+            s = seen[n]
+            s.bend, s.base = None, np.linalg.inv(s.move[:, :2]) @ (mid - s.move[:, 2]) - mid
     where = base[:, :2].copy()
     light = base[:, 2].copy()
     for turn in range(3):                                                # 星の場所を何枚もで平均して、それに合わせ直す
@@ -653,8 +714,8 @@ def together(seen: list[Seen], at: int, size: tuple) -> np.ndarray:
                 M = np.eye(2, 3)
             s.move = M
             r = q[:, :2] - (where[i] @ M[:, :2].T + M[:, 2])
-            s.bend = _bend(where[i], r, w, size) if turn else None
-            curve = 0. if s.bend is None else _cubic(where[i], size) @ s.bend
+            s.bend = _bend(where[i] if s.base is None else where[i] - s.base, r, w, size) if turn else None
+            curve = _curve(s, where[i], size)
             r = r - curve
             strong = q[:, 2] > 20 * q[:, 3]
             s.off = float(np.sqrt(np.median((r[strong if strong.any() else slice(None)] ** 2).sum(1)) / 1.386)) if len(r) else np.nan
@@ -672,7 +733,7 @@ def together(seen: list[Seen], at: int, size: tuple) -> np.ndarray:
         light = np.array([np.median(v) if v else o for v, o in zip(lit, light)])
         c = seen[at].move                                                # 基準の写真の座標に戻す
         where = where @ c[:, :2].T + c[:, 2]
-        if seen[at].bend is not None:                                    # 基準の写真は、曲げない（ほかの写真の曲がりを、その分変える）
+        if seen[at].bend is not None and not wide:                       # 基準の写真は、曲げない（ほかの写真の曲がりを、その分変える）
             A = _cubic(where, size)
             for s in seen:
                 if s.move is not None and s is not seen[at]:
@@ -707,8 +768,15 @@ def level(seen: list[Seen], at: int, size: tuple) -> None:
     d = d - mid
     (tilt, flat), uneven = _even(mine, size, False), False
     if len(use) >= 8 and d.std(0).max() > max(size) / max(mine[0].mesh.shape):         # 升 1 つより大きくずれている時だけ、試す
-        other = _even(mine, size, True)
-        uneven = _left(mine, *other, size) < .94 * _left(mine, tilt, flat, size)
+        J = np.column_stack([np.ones(len(d)), d / max(size)])
+        rest = tilt[:, 1:] - J @ np.linalg.lstsq(J, tilt[:, 1:], rcond=None)[0]
+        free, own = max(len(d) - 3, 1), ((tilt[:, 1:] - tilt[:, 1:].mean(0)) ** 2).sum()
+        sign = (own - (rest ** 2).sum()) / 4 / max((rest ** 2).sum() / (2 * free), 1e-12)     # 写真の傾きが、向いている場所に比例して変わる＝すみほど暗いカメラ
+        plain = _left(mine, tilt, flat, size)
+        lean = float(np.clip(plain / max(np.sqrt((rest ** 2).sum() / (2 * free)), 1e-9), .02, LEAN))       # 写真ごとに勝手に変わる傾きの大きさに合わせる
+        other = _even(mine, size, True, lean)
+        now = _left(mine, *other, size)
+        uneven = now < .94 * plain or sign > 8 and now < 1.05 * plain
         tilt, flat = other if uneven else (tilt, flat)
     p, _ = _grid(flat, size)
     J = np.column_stack([np.ones(len(p)), (p - mid) / max(size)])        # むらの中の平らな面は、空の傾きと見分けがつかない：むらから外して、写真ごとの面へ
@@ -731,10 +799,10 @@ def _grid(mesh: np.ndarray, size: tuple) -> tuple[np.ndarray, np.ndarray]:
     return np.column_stack([x.ravel(), y.ravel()]), np.float64([size[1] / gw, size[0] / gh])
 
 
-def _even(mine: list[Seen], size: tuple, uneven: bool) -> tuple[np.ndarray, np.ndarray]:
+def _even(mine: list[Seen], size: tuple, uneven: bool, lean: float = LEAN) -> tuple[np.ndarray, np.ndarray]:
     """写真ごとの面（まん中での差, 横の傾き, 縦の傾き）と、カメラのむらを、まとめて解く"""
-    from scipy.sparse import csr_matrix, diags, vstack
-    from scipy.sparse.linalg import lsmr
+    from scipy.sparse import csr_matrix, diags
+    from scipy.sparse.linalg import splu
     p, cell = _grid(mine[0].mesh, size)
     c, n = len(mine), len(p)
     u = np.stack([(p - s.move[:, 2]) @ np.linalg.inv(s.move[:, :2]).T for s in mine]) / cell
@@ -749,41 +817,57 @@ def _even(mine: list[Seen], size: tuple, uneven: bool) -> tuple[np.ndarray, np.n
     A = csr_matrix((np.concatenate([clear * (1 - fx) * (1 - fy), clear * fx * (1 - fy), clear * (1 - fx) * fy, clear * fx * fy, np.ones(c * n), *far.T, np.full(c * n, float(uneven))]),
                     (np.tile(np.arange(c * n), 8), np.concatenate([spot, spot + 1, spot + wide, spot + wide + 1, *(sky + 3 * each + z for z in range(3)), sky + 3 * c + np.tile(np.arange(n), c)]))),
                    (c * n, sky + 3 * c + n))
-    held = np.concatenate([np.full(sky, 1e-3), np.tile([1e-3, LEAN, LEAN] if uneven else [1e-3] * 3, c), np.full(n, HOLD)])           # むらを解く時は、傾きと見分けのつかない形を、むらの方に
-    B, got, w = diags(held), None, np.ones(c * n)
-    for _ in range(5):
-        got = lsmr(vstack([diags(w) @ A, B]).tocsr(), np.concatenate([v * w, np.zeros(len(held))]), atol=1e-7, btol=1e-7, maxiter=1500, x0=got)[0]
+    held = np.concatenate([np.full(sky, 1e-3), np.tile([1e-3, lean, lean] if uneven else [1e-3] * 3, c), np.full(n, HOLD)])           # むらを解く時は、傾きと見分けのつかない形を、むらの方に
+    A, w = A.tocsc(), np.ones(c * n)
+    S, T = A[:, :sky], A[:, sky:] if uneven else A[:, sky:sky + 3 * c]
+    more = held[sky:sky + T.shape[1]]
+    for _ in range(5):                                                   # 空は格子なので、先に消せる。残るのは、写真の面とむらの、小さな連立だけ
+        q = diags(w * w)
+        St = (S.T @ q).tocsc()
+        first = splu((St @ S + diags(held[:sky] ** 2)).tocsc(), permc_spec="MMD_AT_PLUS_A", diag_pivot_thresh=0., options={"SymmetricMode": True})
+        cross, b, d = (St @ T).toarray(), St @ v, T.T @ q
+        back = first.solve(cross)
+        rest = np.linalg.solve((d @ T).toarray() + np.diag(more ** 2) - cross.T @ back, d @ v - back.T @ b)
+        got = np.concatenate([first.solve(b - cross @ rest), rest, np.zeros(A.shape[1] - sky - len(rest))])
         r = np.abs(v - A @ got)
         w = 1 / np.sqrt(np.maximum(r / (1.5 * np.median(r) + 1e-9), 1))   # 星や人工衛星の残りに引っ張られないように
     return got[sky:sky + 3 * c].reshape(c, 3), got[sky + 3 * c:].reshape(mine[0].mesh.shape)
 
 
-def _mean_sky(mine: list[Seen], tilt: np.ndarray, flat: np.ndarray, size: tuple) -> np.ndarray:
-    """面とむらを引いて、ふつうに平均した粗い空（基準の写真の升で）"""
+def _mean_sky(mine: list[Seen], tilt: np.ndarray, flat: np.ndarray, size: tuple) -> tuple[np.ndarray, np.ndarray]:
+    """面とむらを引いて、ふつうに平均した粗い空（全部の写真の範囲）と、その左上の升のまん中の場所"""
     p, cell = _grid(mine[0].mesh, size)
-    far, out, count = (p - (np.float64(size[::-1]) - 1) / 2) / max(size), np.zeros(len(p)), np.zeros(len(p))
+    ends = np.concatenate([(np.float64([[0, 0], [size[1], 0], [0, size[0]], [size[1], size[0]]]) - s.move[:, 2]) @ np.linalg.inv(s.move[:, :2]).T for s in mine])
+    low = p[0] + np.floor((ends.min(0) - p[0]) / cell) * cell
+    wide, high = (np.ceil((ends.max(0) - low) / cell).astype(int) + 1)
+    y, x = np.mgrid[:high, :wide]
+    g, zero = np.column_stack([x.ravel(), y.ravel()]) * cell + low, np.median(mine[0].mesh)
+    far, out, count = (p - (np.float64(size[::-1]) - 1) / 2) / max(size), np.zeros(len(g)), np.zeros(len(g))
     for s, c in zip(mine, tilt):
-        q = p @ s.move[:, :2].T + s.move[:, 2]
+        q = g @ s.move[:, :2].T + s.move[:, 2]
         ok = ((q > 0) & (q < np.float64(size[::-1]) - 1)).all(1)
-        z = s.mesh / s.clear - np.median(mine[0].mesh) - (c[0] + far @ c[1:]).reshape(flat.shape) / s.clear - flat / s.clear
+        z = s.mesh / s.clear - zero - (c[0] + far @ c[1:]).reshape(flat.shape) / s.clear - flat / s.clear
         out += ok * map_coordinates(z, [(q[:, 1] + .5) / cell[1] - .5, (q[:, 0] + .5) / cell[0] - .5], order=1, mode="nearest")
         count += ok
-    return np.where(count >= max(2, .1 * len(mine)), out / np.maximum(count, 1), np.nan).reshape(flat.shape)
+    return np.where(count >= 2, out / np.maximum(count, 1), np.nan).reshape(high, wide), low
 
 
 def _left(mine: list[Seen], tilt: np.ndarray, flat: np.ndarray, size: tuple) -> float:
     """平均した空では説明できない、写真ごとの食い違いの大きさ"""
     p, cell = _grid(mine[0].mesh, size)
-    far, sky, out = (p - (np.float64(size[::-1]) - 1) / 2) / max(size), _mean_sky(mine, tilt, flat, size), []
+    far, out = (p - (np.float64(size[::-1]) - 1) / 2) / max(size), []
+    sky, low = _mean_sky(mine, tilt, flat, size)
     for s, c in zip(mine, tilt):
-        q = (p - s.move[:, 2]) @ np.linalg.inv(s.move[:, :2]).T
-        g = map_coordinates(np.nan_to_num(sky, nan=np.nanmedian(sky)), [(q[:, 1] + .5) / cell[1] - .5, (q[:, 0] + .5) / cell[0] - .5], order=1, mode="nearest") * s.clear
-        off = (s.mesh.ravel() - c[0] - far @ c[1:] - flat.ravel() - g)[((q > cell) & (q < np.float64(size[::-1]) - cell)).all(1)]
+        q = ((p - s.move[:, 2]) @ np.linalg.inv(s.move[:, :2]).T - low) / cell
+        g = map_coordinates(sky, [q[:, 1], q[:, 0]], order=1, mode="constant", cval=np.nan) * s.clear
+        off = s.mesh.ravel() - c[0] - far @ c[1:] - flat.ravel() - g
+        off = off[np.isfinite(off)]
         out.append(off - np.median(off) if len(off) else off)
-    return float(np.median(np.abs(np.concatenate(out))))
+    out = np.concatenate(out)
+    return float(np.median(np.abs(out))) if len(out) else np.inf
 
 
-def _hot(load, seen: list[Seen], use: list, guess: np.ndarray, common: float, size: tuple) -> np.ndarray | None:
+def _hot(load, seen: list[Seen], use: list, guess: np.ndarray, common: float, size: tuple, corner: tuple = (0, 0)) -> np.ndarray | None:
     """空は動いても、いつも同じ画素だけが、空の見当（何枚もの真ん中の値）より光っている・暗いなら、カメラの傷"""
     c = np.float64([(size[1] - 1) / 2, (size[0] - 1) / 2, 1])
     if len(use) < 4 or np.ptp([seen[i].move @ c for i in use], axis=0).max() < 2 * max(1., common):
@@ -793,8 +877,8 @@ def _hot(load, seen: list[Seen], use: list, guess: np.ndarray, common: float, si
     for i in some:
         s = seen[i]
         a = _evened(s, _seen(load(i)))
-        M = s.move
-        g = cv2.warpAffine(guess, M, size[::-1], flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_CONSTANT, borderValue=np.nan) * s.clear + _plane(s, *size, size, M)
+        M = _from(s.move, corner)
+        g = cv2.warpAffine(guess, M, size[::-1], flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_CONSTANT, borderValue=np.nan) * s.clear + _plane(s, *size, size, s.move)
         off = a - g
         ok = np.isfinite(off)
         odd = (common / max(s.shape[0], 1.)) ** 2
@@ -877,14 +961,15 @@ class _Sum:
             self.B[i] += U[a] * V[b]
         self.many += 1
 
-    def with_stars(self, known: np.ndarray, cx: int, cy: int) -> np.ndarray:
-        """C に、写真から引いておいた星の分を戻した物（星を探すのに使う）"""
+    def with_stars(self, known: np.ndarray, cx: int, cy: int, sky: np.ndarray) -> np.ndarray:
+        """C に、写真から引いておいた星の分を戻し、広い空の明るさ sky (n, m) の分を引いた物（星を探すのに使う）。
+        区画ごとに、重なる写真のぼけの太さが違っても、空の明るさの段が残らないように、写真と同じぼけに通してから引く"""
         w, k = self.w, self.w.k
         q = known[(np.abs(known[:, 0] - cx - w.m / 2) < w.m / 2) & (np.abs(known[:, 1] - cy - w.n / 2) < w.n / 2)] - [cx - .5 + .5 / k, cy - .5 + .5 / k, 0]
-        if not len(q):
-            return self.C
-        fy, fx = np.fft.fftfreq(w.n * k) * k, np.fft.fftfreq(w.m * k) * k
-        X = w.split(np.complex64((np.exp(-2j * np.pi * fy[:, None] * q[None, :, 1]) * q[None, :, 2] * k * k) @ np.exp(-2j * np.pi * fx[:, None] * q[None, :, 0]).T))
+        X = -w.split(np.complex64(FT.fft2(cv2.resize(sky, None, fx=k, fy=k, interpolation=cv2.INTER_LINEAR))))
+        if len(q):
+            fy, fx = np.fft.fftfreq(w.n * k) * k, np.fft.fftfreq(w.m * k) * k
+            X += w.split(np.complex64((np.exp(-2j * np.pi * fy[:, None] * q[None, :, 1]) * q[None, :, 2] * k * k) @ np.exp(-2j * np.pi * fx[:, None] * q[None, :, 0]).T))
         out = self.C.copy()
         for i, (a, b) in enumerate(self.low):
             out[a] += self.B[i] * X[b]
@@ -958,7 +1043,16 @@ def _held(w: _Waves, said: np.ndarray) -> np.ndarray:
     return w.split(np.float32(np.clip((P / np.maximum(top[far], 1e-30) - .3) / .5, 0, 1)))
 
 
-def _known(seen: list[Seen], use: list, at: int) -> np.ndarray:
+def _covers(seen: list[Seen], use: list, p: np.ndarray, size: tuple) -> np.ndarray:
+    """基準の座標の場所 p が、何枚の写真の範囲に入っているか"""
+    out = np.zeros(len(p))
+    for i in use:
+        q = p @ seen[i].move[:, :2].T + seen[i].move[:, 2]
+        out += ((q > 0) & (q < np.float64(size[::-1]) - 1)).all(1)
+    return out
+
+
+def _known(seen: list[Seen], use: list, at: int, size: tuple | None = None) -> np.ndarray:
     """何枚もで測った、明るい星の場所と明るさ（基準の座標の x, y, 明るさ）"""
     def table(s):
         q = s.stars if s.over is None else np.vstack([s.stars, s.over])
@@ -977,7 +1071,8 @@ def _known(seen: list[Seen], use: list, at: int) -> np.ndarray:
             new = new[cKDTree(base[:, :2]).query(got[new, :2])[0] > 1.]
         base = np.vstack([base, got[new]])
         all_ += [[v] for v in got[new]]
-    out = np.array([_agreed(np.array(v)) for v in all_ if len(v) >= max(1, .3 * len(use))]).reshape(-1, 4)
+    many = np.full(len(base), len(use)) if size is None or not len(base) else _covers(seen, use, base[:, :2], size)
+    out = np.array([_agreed(np.array(v)) for v, n in zip(all_, many) if len(v) >= max(1, .3 * n)]).reshape(-1, 4)
     if np.median([seen[i].shape[0] for i in use]) >= THIN and len(out):  # 形が 1 つの星に合わない物（重なった 2 つの星・銀河の芯）は、引かずに解く
         top = np.sort(out[:, 3])[:max(3, len(out) // 3)]
         out = out[out[:, 3] < max(.04, 3 * float(np.median(top)))]
@@ -1051,6 +1146,8 @@ class Done:
     stars: list = field(default_factory=list)
     seen: list = field(default_factory=list)
     at: int = 0
+    corner: tuple = (0, 0)                    # 絵の左上が、基準の写真のどこか（横, 縦。元の画素）。基準の写真の範囲だけなら 0, 0
+    cover: np.ndarray | None = None           # (h*k, w*k)：広い空で、その場所を写した写真の枚数（0 は、1 枚も写していない所）
 
 
 def _tiles(n: int) -> list[int]:
@@ -1091,7 +1188,7 @@ def _turned(s: Seen, a: np.ndarray, size: tuple, known: np.ndarray) -> tuple:
     M, far = s.move, (CORE / 2 + EDGE) * 1.4
     here = known[:, :2] @ M[:, :2].T + M[:, 2]
     field = _field(here, size)
-    here = here if s.bend is None else here + _cubic(known[:, :2], size) @ s.bend
+    here = here + _curve(s, known[:, :2], size)
     f, limit = known[:, 2] * s.clear, .12 if s.shape[0] < SLIM else BEND
     if np.linalg.norm(M[:, :2] - np.eye(2), 2) * far <= limit:
         star = _stars_only(a.shape, here, f, s.shape, s.box, s.real, field)
@@ -1158,6 +1255,11 @@ def _cut(a: np.ndarray, y: int, x: int, h: int, w: int) -> np.ndarray:
     return out
 
 
+def _pad(a: np.ndarray, y: int, x: int, h: int, w: int) -> np.ndarray:
+    """切り抜き（外は、端の値を延ばす）"""
+    return a[np.clip(np.arange(y, y + h), 0, a.shape[0] - 1)[:, None], np.clip(np.arange(x, x + w), 0, a.shape[1] - 1)[None]]
+
+
 def _span(a: np.ndarray) -> np.ndarray:
     one = np.ones((3, 3), np.uint8)
     return cv2.dilate(a, one) - cv2.erode(a, one)
@@ -1171,15 +1273,21 @@ def _plane(s: Seen, h: int, w: int, size: tuple, move: np.ndarray) -> np.ndarray
     return np.float32(s.tilt[0] + (s.tilt[1] * u + s.tilt[2] * v) / max(size))
 
 
+def _from(M: np.ndarray, corner: tuple) -> np.ndarray:
+    """基準の座標 → 写真 の動きを、左上が corner (y, x) の絵の座標 → 写真 の動きに直す"""
+    return np.column_stack([M[:, :2], M[:, 2] + M[:, :2] @ np.float64(corner[::-1])])
+
+
 def _evened(s: Seen, a: np.ndarray) -> np.ndarray:
     return a if s.flat is None else a - _wide(s.flat, a.shape)
 
 
-def combine(load, seen: list[Seen], at: int, size: tuple, k: int = 2, fwhm: float | None = None, hot=None, gain: float = 0., threads: int = 4, told=None, sets: int = 1) -> tuple:
-    """1 色分。load(i) → (h, w)。返り値：(絵, 雑音, 枚数, 点の見つけやすさ, 太さ, 点の明るさの誤差)。sets：カメラの別の画素で写した組の数（i 枚目は i % sets の組）"""
+def combine(load, seen: list[Seen], at: int, size: tuple, k: int = 2, fwhm: float | None = None, hot=None, gain: float = 0., threads: int = 4, told=None, sets: int = 1, view: tuple | None = None) -> tuple:
+    """1 色分。load(i) → (h, w)。返り値：(絵, 雑音, 枚数, 点の見つけやすさ, 太さ, 点の明るさの誤差)。sets：カメラの別の画素で写した組の数（i 枚目は i % sets の組）
+    view：解く範囲（基準の座標での 上, 左, 高さ, 幅。省くと、基準の写真の範囲）"""
     use = [i for i, s in enumerate(seen) if s.move is not None]
-    H, W = size
-    ys, xs = _tiles(H), _tiles(W)
+    top, lead, H, W = view or (0, 0, *size)
+    ys, xs = [top + v for v in _tiles(H)], [lead + v for v in _tiles(W)]
     spots = [(ys[i], ys[i + 1], xs[j], xs[j + 1]) for i in range(len(ys) - 1) for j in range(len(xs) - 1)]
     n = FT.next_fast_len(max(b - a for a, b in zip(ys, ys[1:])) + 2 * EDGE)
     m = FT.next_fast_len(max(b - a for a, b in zip(xs, xs[1:])) + 2 * EDGE)
@@ -1191,7 +1299,7 @@ def combine(load, seen: list[Seen], at: int, size: tuple, k: int = 2, fwhm: floa
     say = told or (lambda *_: None)
 
     hot = [hot] * sets
-    bright = _known(seen, use, at)
+    bright = _known(seen, use, at, size if view else None)
 
     def ready(i):
         """写真を、空の明るさの差を引いて、揃えて出す"""
@@ -1223,30 +1331,41 @@ def combine(load, seen: list[Seen], at: int, size: tuple, k: int = 2, fwhm: floa
     grain = {i: gain or (min(seen[i].noise ** 2 / sky_[i], 1e3 * seen[i].noise) if sky_[i] > seen[i].noise else seen[i].noise) for i in use}
 
     # はじめの見当：何枚かを補間で重ねた、真ん中の値
-    some = [use[int(q)] for q in np.unique(np.rint(np.linspace(0, len(use) - 1, min(MIDDLE, len(use)))))]
+    some = use if view else [use[int(q)] for q in np.unique(np.rint(np.linspace(0, len(use) - 1, min(MIDDLE, len(use)))))]
     if at not in some:
         some[0] = at
-    pile = []
+    pile, high = np.full((min(MIDDLE, len(some)), H, W), np.nan, np.float32), np.zeros((H, W), int)
+    bare = np.full_like(pile, np.nan)                                    # 星を引いた写真だけの見当：写っていない所と捨てた画素は、これで埋めて始める
+    grid = np.ogrid[:H, :W]
     for i in some:
         a, star, M, _ = ready(i)
-        a = a + star
+        if high.min() >= len(pile):
+            break
+        plain_, a, M = a, a + star, _from(M, (top, lead))
         hole = np.uint8(~np.isfinite(a) | lonely(a, np.full_like(a, np.nanmedian(a)), seen[i].noise)) if seen[i].shape[0] >= SLIM else np.uint8(~np.isfinite(a))
         b = cv2.warpAffine(np.where(hole > 0, 0, np.nan_to_num(a)), M, (W, H), flags=cv2.INTER_CUBIC | cv2.WARP_INVERSE_MAP) / seen[i].clear
         o = cv2.warpAffine(1 - np.float32(hole), M, (W, H), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderValue=0)
-        pile.append(np.where(o > .99, b, np.nan))
-    pile = np.stack(pile)
+        o = o > .99
+        level_ = np.minimum(high, len(pile) - 1)                         # 写真ごとに写る範囲が違う時も、どの場所でも、はじめの何枚かが積まれる
+        old = pile[level_, *grid]
+        pile[level_, *grid] = np.where(o & (high < len(pile)), b, old)
+        b = cv2.warpAffine(np.where(hole > 0, 0, np.nan_to_num(plain_)), M, (W, H), flags=cv2.INTER_CUBIC | cv2.WARP_INVERSE_MAP) / seen[i].clear
+        bare[level_, *grid] = np.where(o & (high < len(pile)), b, bare[level_, *grid])
+        high += o
     common = max(float(np.median([seen[i].shape[0] for i in some])), 1.)
     with np.errstate(all="ignore"):
         import warnings
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             guess = np.nanmedian(pile, 0)
-            swing = np.nanmax(np.abs(pile - guess), 0) if len(some) > 4 else None
-    del pile, swing
+            bare = np.nanmedian(bare, 0)
+    del pile
     guess = np.float32(np.where(np.isfinite(guess), guess, float(np.nanmedian(guess))))
+    bare = np.float32(np.where(np.isfinite(bare), bare, float(np.nanmedian(bare))))
+    low = np.float32(_soft(guess, _near(common, 1)))                     # 広い空の明るさ
 
     for q in range(sets):
-        found = _hot(load, seen, [i for i in use if i % sets == q], guess, common, size)
+        found = _hot(load, seen, [i for i in use if i % sets == q], guess, common, size, (top, lead))
         hot[q] = found if hot[q] is None else hot[q] if found is None else hot[q] | found
 
     big = np.float32
@@ -1257,7 +1376,7 @@ def combine(load, seen: list[Seen], at: int, size: tuple, k: int = 2, fwhm: floa
     need = (w.A * (w.A + 1) / 2 + w.A) * n * m * 8 * 1.3
     batch = max(1, min(len(spots), int(.4 * room.free() / need)))
     chosen = fwhm or (1.65 if usual < THIN else None)
-    order = sorted(range(len(spots)), key=lambda t: abs(spots[t][0] + spots[t][1] - H) + abs(spots[t][2] + spots[t][3] - W)) if fwhm is None and len(spots) > batch else list(range(len(spots)))
+    order = sorted(range(len(spots)), key=lambda t: abs(spots[t][0] + spots[t][1] - size[0]) + abs(spots[t][2] + spots[t][3] - size[1])) if fwhm is None and len(spots) > batch else list(range(len(spots)))
     with ThreadPoolExecutor(max(1, threads)) as pool:
         for b in range(0, len(order), batch):
             mine = order[b:b + batch]
@@ -1286,14 +1405,14 @@ def combine(load, seen: list[Seen], at: int, size: tuple, k: int = 2, fwhm: floa
                         mid = np.float64([cx + (m - 1) / 2, cy + (n - 1) / 2])
                         d = M @ [*mid, 1] - mid                          # noqa: B023
                         if s.bend is not None:                           # noqa: B023
-                            d = d + J @ (_cubic(mid[None], size) @ s.bend)[0]           # noqa: B023
+                            d = d + J @ _curve(s, mid[None], size)[0]           # noqa: B023
                         o = np.rint(d).astype(int)
                         y = _cut(a, cy + o[1], cx + o[0], n, m)          # noqa: B023
                         got = np.isfinite(y)
                         z = np.nan_to_num(_cut(star, cy + o[1], cx + o[0], n, m))         # 引いてある星   # noqa: B023
                         y0, y1, x0, x1 = spots[t]
                         inner = got[y0 - cy:y1 - cy, x0 - cx:x1 - cx]
-                        if inner.mean() < .3 and len(use) > 1:
+                        if inner.mean() < (.02 if view else .3) and len(use) > 1:
                             return
                         V = w.road(P(mid), d - o, s.clear)                    # noqa: B023
                         def odd_ones(g, slack, rate):
@@ -1303,14 +1422,19 @@ def combine(load, seen: list[Seen], at: int, size: tuple, k: int = 2, fwhm: floa
                             off = np.abs(np.nan_to_num(y + z - g))
                             return off > room_, off > .5 * room_
 
+                        def at_photo(a):
+                            """基準の座標の絵を、この写真の升の並びへ"""
+                            return cv2.warpAffine(a, np.float64([[1, 0, cx - lead - (d - o)[0]], [0, 1, cy - top - (d - o)[1]]]), (m, n), flags=cv2.INTER_CUBIC | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REPLICATE) * s.clear      # noqa: B023
+
                         def first_look():
                             """はじめの見当と、大きく食い違う画素"""
-                            v = cv2.warpAffine(guess, np.float64([[1, 0, cx - (d - o)[0]], [0, 1, cy - (d - o)[1]]]), (m, n), flags=cv2.INTER_CUBIC | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REPLICATE) * s.clear      # noqa: B023
+                            v = at_photo(guess)
                             odd = (common / max(s.shape[0], 1.)) ** 2    # 見当の絵より細い写真では、星の真ん中が、この倍だけ明るい   # noqa: B023
                             v = v - z
                             return v, odd_ones(v, .5 * max(odd, 1.), .3 + abs(odd - 1))[0]
                         if turn == 0:                                    # noqa: B023
                             g, bad = first_look()
+                            g = at_photo(bare)
                         else:
                             g = np.float32(FT.ifft2((V * sky[t]).sum(0)).real)
                             bad, weak = odd_ones(g, .1, .1)
@@ -1331,7 +1455,7 @@ def combine(load, seen: list[Seen], at: int, size: tuple, k: int = 2, fwhm: floa
                         if len(use) >= 5 and (lost > WRONG).any():
                             doubt[t] = np.float32(cv2.dilate(np.uint8(lost > WRONG), np.ones((5, 5), np.uint8)))
             if chosen is None:
-                t = min(mine, key=lambda t: abs(spots[t][0] + spots[t][1] - H) + abs(spots[t][2] + spots[t][3] - W))
+                t = min(mine, key=lambda t: abs(spots[t][0] + spots[t][1] - size[0]) + abs(spots[t][2] + spots[t][3] - size[1]))
                 chosen = finest(w, *close(t))
             G = _round(w, chosen)
 
@@ -1340,7 +1464,7 @@ def combine(load, seen: list[Seen], at: int, size: tuple, k: int = 2, fwhm: floa
                 y0, y1, x0, x1 = spots[t]
                 cy, cx = corner[t]
                 here = np.s_[(y0 - cy) * k:(y1 - cy) * k, (x0 - cx) * k:(x1 - cx) * k]
-                there = np.s_[y0 * k:y1 * k, x0 * k:x1 * k]
+                there = np.s_[(y0 - top) * k:(y1 - top) * k, (x0 - lead) * k:(x1 - lead) * k]
                 hold = _held(w, said)
                 pic[there] = FT.ifft2(w.join(sky[t] * hold * G)).real[here]                      # noqa: B023
                 noise = noise * hold ** 2
@@ -1352,25 +1476,29 @@ def combine(load, seen: list[Seen], at: int, size: tuple, k: int = 2, fwhm: floa
                 deep = np.sqrt(float(said.sum()) / (n * m))
                 faint[there] = thin / max(deep * w.A, 1e-30)
                 plain[there] = 1 / max(deep * w.A, 1e-30)
-                score[there] = (FT.ifft2(w.join(sums[t].with_stars(bright, cx, cy))).real[here] * w.A / max(deep, 1e-30))                  # noqa: B023
+                score[there] = (FT.ifft2(w.join(sums[t].with_stars(bright, cx, cy, _pad(low, cy - top, cx - lead, n, m)))).real[here] * w.A / max(deep, 1e-30))                  # noqa: B023
             list(pool.map(finish, mine))
+    bright = bright - [lead, top, 0]
     _lift(pic, err, bright, float(chosen), k)
     _beams(pic, bright, float(chosen) / 2.3548, k)
     # 空の明るさを引いてから、画素を捨てた分だけ弱める（先に弱めると、捨てた所の形が、明るさの段になって残る）
     full_ = np.maximum(faint, 1e-30)
-    score = (score - _soft(score, _near(chosen, k))) * (plain / full_)
+    score = score * plain                                                # 場所ごとに写真の枚数が違っても段が付かないよう、明るさにそろえてから引く
+    score = (score - _soft(score, _near(chosen, k))) / full_
     return pic, err, used, score, float(chosen), faint
 
 
 # ---- 星の表
 
-def catalogue(pic: np.ndarray, err: np.ndarray, score: np.ndarray, used: np.ndarray, faint: np.ndarray, fwhm: float, k: int, level_: float = FIND) -> np.ndarray:
+def catalogue(pic: np.ndarray, err: np.ndarray, score: np.ndarray, used: np.ndarray, faint: np.ndarray, fwhm: float, k: int, level_: float = FIND, cover: np.ndarray | None = None) -> np.ndarray:
     """(x, y, 明るさ, 明るさの誤差, 雑音の何倍, 形の合い具合)。x・y は基準の写真の座標（左上の画素の真ん中が 0, 0）"""
     n = _near(fwhm, k)
     flat = score
     edge = int(np.ceil(fwhm * k))                                        # 端と、写真の足りない所では、星を数えない
+    if cover is not None:                                                # 広い空：写真の端で切れた星は、その写真には写っていないとみなす
+        cover = cv2.erode(np.float32(cover), np.ones((2 * edge + 1,) * 2, np.uint8))
     safe = np.zeros(pic.shape, np.uint8)
-    safe[edge:-edge, edge:-edge] = used[edge:-edge, edge:-edge] >= .4 * np.median(used)
+    safe[edge:-edge, edge:-edge] = used[edge:-edge, edge:-edge] >= (.4 * np.median(used) if cover is None else np.maximum(.4 * cover, 2)[edge:-edge, edge:-edge])          # 1 枚しか写っていない所では、宇宙線と見分けられない
     flat = np.where(cv2.erode(cv2.medianBlur(safe, 5), np.ones((3, 3), np.uint8)) > 0, flat, 0)
     s = fwhm / 2.3548 * k
     found = np.zeros((0, 2))
@@ -1486,9 +1614,10 @@ def _joint(pic, at, s) -> np.ndarray:
     return out
 
 
-def stack(load, many: int, k: int = 2, at: int | None = None, fwhm: float | None = None, full: float | None = None, gain: float = 0., threads: int | None = None, stars: bool = True, told=None, bayer: str | None = None) -> Done:
+def stack(load, many: int, k: int = 2, at: int | None = None, fwhm: float | None = None, full: float | None = None, gain: float = 0., threads: int | None = None, stars: bool = True, told=None, bayer: str | None = None, wide: bool = False) -> Done:
     """load(i) → i 枚目 (h, w, 色)。1 枚ずつ、何度か読む。full：振り切れた値（これ以上の画素は使わない。load が +inf で返した画素も、振り切れた物とみなす）。gain：光の粒 1 つ分の数値（分かる時）
-    bayer：1 画素に 1 色だけ写るカラーカメラの、色の並び（RGGB など）。load は補う前の (h, w, 1) を返す"""
+    bayer：1 画素に 1 色だけ写るカラーカメラの、色の並び（RGGB など）。load は補う前の (h, w, 1) を返す
+    wide：向きの違う写真をつないで、全部の写真の範囲を 1 枚の広い空にする（省くと、基準の写真の範囲だけ）"""
     import os
     threads = threads or min(os.cpu_count() or 1, 8)
     say = told or (lambda *_: None)
@@ -1535,7 +1664,7 @@ def stack(load, many: int, k: int = 2, at: int | None = None, fwhm: float | None
         at = int(np.argmax(worth))
     if len(seen[at].stars) < 3:
         raise SkyError(f"基準の写真（{at + 1} 枚目）に、星が 3 つ以上見つかりません")
-    together(seen, at, size)
+    where = together(seen, at, size, wide)
     good = [i for i, s in enumerate(seen) if s.move is not None]
     if len(good) < .5 * many:
         raise SkyError(f"{many} 枚のうち {many - len(good)} 枚で、星の並びが基準の写真（{at + 1} 枚目）と合いません。はっきり写った星が少なすぎるか、違う空の写真が混じっています")
@@ -1546,21 +1675,22 @@ def stack(load, many: int, k: int = 2, at: int | None = None, fwhm: float | None
         over = (1 - np.minimum(far, 1)).prod(1)
         if over[good.index(at)] < over.max() - .02:
             at = max((i for i, v in zip(good, over) if v >= over.max() - .02), key=lambda i: worth[i])
-            together(seen, at, size)
+            where = together(seen, at, size, wide)
             good = [i for i, s in enumerate(seen) if s.move is not None]
     usual = float(np.median([seen[i].shape[0] for i in good]))
     slim = usual < SLIM or bool(bayer)
-    sure = _sure(seen, at) if slim else None                             # 星が 1〜2 画素に収まる写真：宇宙線と間違えないよう、確かな星だけで、ぼけを読み直す
+    sure = _sure(seen, at, where if wide else None, size) if slim else None                             # 星が 1〜2 画素に収まる写真：宇宙線と間違えないよう、確かな星だけで、ぼけを読み直す
     odd = [i for i in good if abs(np.log(seen[i].shape[0] / usual)) > .25] if slim and len(sure) >= 3 else []
     if odd:
         with ThreadPoolExecutor(min(threads, 4)) as pool:
             for i, s in zip(odd, list(pool.map(lambda i: _again(clean(i), seen[i], 1., _there(sure, seen[i].move)), odd))):
                 seen[i] = s
         _share(seen)
-        together(seen, at, size)
+        where = together(seen, at, size, wide)
     level(seen, at, size)
     if bayer:
-        return _colours(load, seen, at, size, k, fwhm, gain, threads, stars, say, bayer, sure)
+        return _colours(load, seen, at, size, k, fwhm, gain, threads, stars, say, bayer, sure, wide)
+    view = _view(seen, size, k * k * colours) if wide else None
     out = []
     for c in range(colours):
         if colours == 1:
@@ -1569,16 +1699,20 @@ def stack(load, many: int, k: int = 2, at: int | None = None, fwhm: float | None
             with ThreadPoolExecutor(min(threads, 4)) as pool:
                 mine = list(pool.map(lambda i: _again(np.float32(load(i))[..., c], seen[i]), range(many)))            # noqa: B023
             _share(mine)
-            _lights(mine, at)
+            (_lights_wide if wide else _lights)(mine, at)
             level(mine, at, size)
         out.append(combine(lambda i: load(i)[..., c], mine, at, size, k, fwhm if fwhm or not out else out[0][4], scar, gain, threads,            # noqa: B023
-                           lambda b, tiles, turn, n, all_: say("重ねる", (c * tiles + b) * 2 * all_ + min(turn * all_ + n + 1, 2 * all_), colours * tiles * 2 * all_)))           # noqa: B023
+                           lambda b, tiles, turn, n, all_: say("重ねる", (c * tiles + b) * 2 * all_ + min(turn * all_ + n + 1, 2 * all_), colours * tiles * 2 * all_), view=view))           # noqa: B023
     pic, err = np.dstack([o[0] for o in out]), np.dstack([o[1] for o in out])
     used, score = np.minimum.reduce([o[2] for o in out]), np.float32(sum(o[3] for o in out) / np.sqrt(len(out)))
     done = Done(pic, err, used, score, out[0][4], seen=seen, at=at)
+    if wide:
+        done.corner, done.cover = (view[1], view[0]), _cover(seen, size, view, k)
     if stars:
-        done.stars = catalogue(np.float32(pic.mean(2)), np.float32(np.sqrt((err ** 2).sum(2)) / colours), score, used, np.float32(np.sqrt(sum(o[5] ** 2 for o in out)) / colours), done.fwhm, k)
-    return done
+        done.stars = catalogue(np.float32(pic.mean(2)), np.float32(np.sqrt((err ** 2).sum(2)) / colours), score, used, np.float32(np.sqrt(sum(o[5] ** 2 for o in out)) / colours), done.fwhm, k, cover=done.cover)
+        if wide and len(done.stars):
+            done.stars[:, :2] += done.corner
+    return _blank(done)
 
 
 def _one(a: np.ndarray, y: int, x: int) -> np.ndarray:
@@ -1586,12 +1720,12 @@ def _one(a: np.ndarray, y: int, x: int) -> np.ndarray:
     return a[y:a.shape[0] // 2 * 2:2, x:a.shape[1] // 2 * 2:2, 0]
 
 
-def _colours(load, seen: list[Seen], at: int, size: tuple, k: int, fwhm, gain, threads, stars, say, bayer: str, sure: np.ndarray) -> Done:
+def _colours(load, seen: list[Seen], at: int, size: tuple, k: int, fwhm, gain, threads, stars, say, bayer: str, sure: np.ndarray, wide: bool = False) -> Done:
     """1 画素に 1 色だけ写るカラーカメラ：足りない色は補わず、写った画素だけを、色ごとに「間の空いた、少しずれた写真」として解く。
 
     seen は 2×2 画素をまとめた写真（間隔は元の 2 画素）で読んだもの。細かさは元の画素まで解き、k 倍の絵へは、なめらかに広げる
     （星の太さが 2 画素より細くなければ、それより細かい波は、もともと写っていない）。"""
-    many, out = len(seen), []
+    many, out, view = len(seen), [], _view(seen, size, 12 * k * k) if wide else None
     for c, name in enumerate("RGB"):
         where = [(q // 2, q % 2) for q in range(4) if bayer[q] == name]
         sets = len(where)
@@ -1605,7 +1739,7 @@ def _colours(load, seen: list[Seen], at: int, size: tuple, k: int, fwhm, gain, t
             s, (y, x) = seen[j // sets], where[j % sets]                 # noqa: B023
             move = None if s.move is None else np.column_stack([s.move[:, :2], s.move[:, 2] + [(.5 - x) / 2, (.5 - y) / 2]])
             q = _again(part(j), s, .5, _there(sure, move))         # noqa: B023
-            q.move, q.clear, q.bend = move, s.clear, s.bend
+            q.move, q.clear, q.bend, q.base = move, s.clear, s.bend, s.base
             return q
         with ThreadPoolExecutor(min(threads, 4)) as pool:
             mine = list(pool.map(again, range(many * sets)))
@@ -1615,13 +1749,16 @@ def _colours(load, seen: list[Seen], at: int, size: tuple, k: int, fwhm, gain, t
         if slim:                                                         # とても細い星：1 色だけでは写った画素が少なく、太さも明るさも 1 枚ごとに大きく揺れる。
             _steady(part, mine, seen, sets)                        # 雲とぼけの揺れは 3 色を合わせた読みから取り、色ごとの違いは全部の写真で 1 つだけ決める
         else:
-            _lights(mine, at * sets)
+            (_lights_wide if wide else _lights)(mine, at * sets)
         level(mine, at * sets, size)
         out.append(combine(part, mine, at * sets, size, 2, fwhm / 2 if fwhm else out[0][4] if out else None, None, gain, threads,
-                           lambda b, tiles, turn, n, all_: say("重ねる", (c * tiles + b) * 2 * all_ + min(turn * all_ + n + 1, 2 * all_), 3 * tiles * 2 * all_), sets))           # noqa: B023
+                           lambda b, tiles, turn, n, all_: say("重ねる", (c * tiles + b) * 2 * all_ + min(turn * all_ + n + 1, 2 * all_), 3 * tiles * 2 * all_), sets, view))           # noqa: B023
     pic, err = np.dstack([o[0] for o in out]), np.dstack([o[1] for o in out])
     used, score = np.minimum.reduce([o[2] for o in out]), np.float32(sum(o[3] for o in out) / np.sqrt(3))
-    found = catalogue(np.float32(pic.mean(2)), np.float32(np.sqrt((err ** 2).sum(2)) / 3), score, used, np.float32(np.sqrt(sum(o[5] ** 2 for o in out)) / 3), out[0][4], 2) if stars else []
+    cover = _cover(seen, size, view, 2) if wide else None
+    found = catalogue(np.float32(pic.mean(2)), np.float32(np.sqrt((err ** 2).sum(2)) / 3), score, used, np.float32(np.sqrt(sum(o[5] ** 2 for o in out)) / 3), out[0][4], 2, cover=cover) if stars else []
+    if wide and len(found):
+        found[:, :2] += view[1::-1]
     if len(found):                                                       # 2 画素の間隔での数値 → 元の画素での数値
         found[:, :2] = found[:, :2] * 2 + .5
         found[:, 2:4] *= 4
@@ -1633,17 +1770,49 @@ def _colours(load, seen: list[Seen], at: int, size: tuple, k: int, fwhm, gain, t
     if k > 1:
         pic, err, used, score = (cv2.resize(v, None, fx=k, fy=k, interpolation=how) for v, how in
                                  ((pic, cv2.INTER_LANCZOS4), (err, cv2.INTER_LINEAR), (used, cv2.INTER_NEAREST), (score, cv2.INTER_LANCZOS4)))
-    return Done(pic, err, used, score, out[0][4] * 2, found, seen, at)
+        cover = None if cover is None else cv2.resize(cover, None, fx=k, fy=k, interpolation=cv2.INTER_NEAREST)
+    return _blank(Done(pic, err, used, score, out[0][4] * 2, found, seen, at, (2 * view[1], 2 * view[0]) if wide else (0, 0), cover))
 
 
-def _sure(seen: list[Seen], at: int) -> np.ndarray:
-    """何枚もの同じ場所に写っている光＝確かな星。基準の写真での場所を、明るい順に"""
-    base = seen[at].stars
-    use = [i for i, s in enumerate(seen) if s.move is not None and i != at]
+def _view(seen: list[Seen], size: tuple, much: int) -> tuple:
+    """全部の写真が入る範囲（基準の座標での 上, 左, 高さ, 幅）。much：1 画素あたりにできる数の個数"""
+    from . import room
+    ends = np.float64([[0, 0], [size[1] - 1, 0], [0, size[0] - 1], [size[1] - 1, size[0] - 1]])
+    q = np.concatenate([(ends - s.move[:, 2]) @ np.linalg.inv(s.move[:, :2]).T for s in seen if s.move is not None])
+    (left, top), (right, low) = np.floor(q.min(0) + .01).astype(int), np.ceil(q.max(0) - .01).astype(int)
+    view = int(top), int(left), int(low - top + 1), int(right - left + 1)
+    if view[2] * view[3] * (much * 24 + 90) > .8 * room.free():
+        raise SkyError(f"つないだ空が大きすぎて、メモリに入りません（元の画素で {view[3]}×{view[2]}）。--scale を小さくするか、写真を減らしてください")
+    return view
+
+
+def _cover(seen: list[Seen], size: tuple, view: tuple, k: int) -> np.ndarray:
+    """場所ごとの、そこを写した写真の枚数"""
+    out, one = np.zeros(view[2:], np.float32), np.ones(size, np.float32)
+    for s in seen:
+        if s.move is not None:
+            out += cv2.warpAffine(one, _from(s.move, view[:2]), view[:1:-1], flags=cv2.INTER_NEAREST | cv2.WARP_INVERSE_MAP)
+    return cv2.resize(out, None, fx=k, fy=k, interpolation=cv2.INTER_NEAREST)
+
+
+def _blank(d: Done) -> Done:
+    """1 枚も写していない所は、空白（NaN）のままにする"""
+    if d.cover is not None:
+        none = d.cover < .5
+        d.picture[none], d.error[none], d.score[none], d.used[none] = np.nan, np.nan, 0, 0
+    return d
+
+
+def _sure(seen: list[Seen], at: int, table: np.ndarray | None = None, size: tuple | None = None) -> np.ndarray:
+    """何枚もの同じ場所に写っている光＝確かな星。基準の写真での場所を、明るい順に。table：広い空では、全部の写真の星の表"""
+    base = seen[at].stars if table is None else table[np.argsort(-table[:, 2], kind="stable")]
+    use = [i for i, s in enumerate(seen) if s.move is not None and (i != at or table is not None)]
     count = np.zeros(len(base))
     for i in use:
         if len(seen[i].stars):
             count[_pairs(base[:, :2], seen[i].stars[:, :2], seen[i].move, .7)[0]] += 1
+    if table is not None:
+        return base[count >= np.maximum(2, .4 * _covers(seen, use, base[:, :2], size)), :2]
     return base[count >= max(1, .4 * len(use)), :2]
 
 
@@ -1653,7 +1822,7 @@ def _there(sure: np.ndarray | None, move: np.ndarray | None) -> np.ndarray | Non
 
 def _again(a, s: Seen, box: float = 1., sure: np.ndarray | None = None) -> Seen:
     q = read(a, s.shape, box=box, sure=sure)
-    q.move, q.off, q.why, q.bend = s.move, s.off, s.why, s.bend
+    q.move, q.off, q.why, q.bend, q.base = s.move, s.off, s.why, s.bend, s.base
     if not len(q.stars):
         q.shape = s.shape
     return q
@@ -1697,3 +1866,25 @@ def _lights(seen: list[Seen], at: int) -> None:
         i, j = _pairs(here, s.stars[:, :2], s.move, 1.)
         if len(i):
             s.clear = float(np.median((s.stars[j, 2] / base[i, 2])[np.argsort(s.stars[j, 3] / s.stars[j, 2])[:40]]))
+
+
+def _lights_wide(seen: list[Seen], at: int) -> None:
+    """うす雲の濃さ：広い空では、基準の写真に無い星も使って、星の明るさと写真ごとの濃さを、かわるがわる求める"""
+    use = [i for i, s in enumerate(seen) if s.move is not None and len(s.stars)]
+    if at not in use:
+        return
+    base, links = _union([s if i in use else Seen(s.mesh, s.noise, np.zeros((0, 4)), s.shape) for i, s in enumerate(seen)], at)
+    links = {n: (i, j) for n, (i, j) in links.items() if len(i)}
+    for _ in range(8):
+        lit = [[] for _ in base]
+        for n, (i, j) in links.items():
+            for a, v in zip(i, seen[n].stars[j, 2] / seen[n].clear):
+                lit[a].append(v)
+        light = np.array([np.median(v) if v else np.nan for v in lit])
+        for n, (i, j) in links.items():
+            v = seen[n].stars[j]
+            top = np.argsort(v[:, 3] / v[:, 2])[:40]
+            seen[n].clear = float(np.nanmedian((v[:, 2] / light[i])[top]))
+        one = seen[at].clear
+        for n in links:
+            seen[n].clear /= one
