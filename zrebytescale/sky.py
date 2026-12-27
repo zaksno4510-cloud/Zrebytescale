@@ -30,6 +30,8 @@ FLOOR = 2e-5             # 解く時の下じき（写真が何も言わない�
 KEEP = .55               # 仕上げの細さ：点の見つけやすさが、いちばん良い時のこの割合を下回らない、いちばん細いぼけにする
 BEND = .03               # px：場所の中でのずれの違いがこれより大きければ、写真を回して揃えてから使う
 SLIM = 2.                # px：星の太さがこれより細い写真は、画素が粗くて、回して揃えると細かさが壊れる
+TAIL = 2.                # ぼけの裾の形を、ほかの写真での値に近づける強さ
+WRONG = .3               # 同じ所で、この割合より多くの写真を捨てたら、見当の方を疑う
 MIDDLE = 9               # はじめの見当に使う写真の数
 
 
@@ -193,8 +195,8 @@ def _width(st: _Stamp) -> np.ndarray:
     return core / np.maximum(peak, 1e-9)
 
 
-def read(a: np.ndarray, full: float | None = None, guess: tuple | None = None) -> Seen:
-    """1 枚（h, w）を読む。full：これ以上は振り切れている値"""
+def read(a: np.ndarray, full: float | None = None, guess: tuple | None = None, tail: float | None = None) -> Seen:
+    """1 枚（h, w）を読む。full：これ以上は振り切れている値。tail：ぼけの裾の形の、ほかの写真での値（大きくは外れないように読む）"""
     mesh = _mesh(a)
     bg, noise = _wide(mesh, a.shape), noise_of(a)
     bad = ~np.isfinite(a)
@@ -224,16 +226,23 @@ def read(a: np.ndarray, full: float | None = None, guess: tuple | None = None) -
     pick = pick[good][:24]
     shape = guess or (2.5, 3., 1., 0.)
     half = 7
-    for _ in range(2):
+    for turn in range(3):
         st = _Stamp(e, at[pick], half, sharp | bad, noise)
 
         def rest(q):
             s = (np.exp(q[0]), 1.2 + np.exp(q[1]), np.exp(np.hypot(q[2], q[3])), np.arctan2(q[3], q[2]) / 2)
+            st.p = base.copy()                                           # noqa: B023  （いつも同じ所から詰める。でないと、同じ形でも値が揺れて、答えへ進めない）
             f, _, r = st.fit(s, 2, .02)                                  # noqa: B023
             v = np.sqrt(st.noise ** 2 + (.02 * np.maximum(st.v, 0)) ** 2)            # noqa: B023
-            return np.tanh(r / v / 6).ravel() * 6
+            r = np.tanh(r / v / 6).ravel() * 6
+            return r if tail is None else np.append(r, np.sqrt(len(r)) * TAIL * (q[1] - np.log(max(tail - 1.2, .1))))
+        base = st.p.copy()
+        if turn == 0 and guess is None:                                  # 太さが大きく外れた所から始めると、動けなくなる。いちばん合う太さから始める
+            shape = min(((f, 3., 1., 0.) for f in np.geomspace(.6, 12, 11)), key=lambda v: float((rest([np.log(v[0]), np.log(1.8), 0., 0.]) ** 2).sum()))
+        st.fit(shape, 5, .02)
+        base = st.p.copy()
         q0 = [np.log(shape[0]), np.log(max(shape[1] - 1.2, .1)), np.log(shape[2]) * np.cos(2 * shape[3]), np.log(shape[2]) * np.sin(2 * shape[3])]
-        q = least_squares(rest, q0, diff_step=1e-3, max_nfev=12, bounds=([np.log(.4), np.log(.2), -1, -1], [np.log(20), np.log(12), 1, 1])).x
+        q = least_squares(rest, q0, diff_step=5e-3, max_nfev=12, bounds=([np.log(.4), np.log(.2), -1, -1], [np.log(20), np.log(12), 1, 1])).x
         shape = (float(np.exp(q[0])), float(1.2 + np.exp(q[1])), float(np.exp(np.hypot(q[2], q[3]))), float(np.arctan2(q[3], q[2]) / 2))
         want = int(np.clip(np.ceil(2.5 * shape[0]), 5, 24))
         if want == half:
@@ -485,6 +494,7 @@ class _Sum:
         self.B = np.zeros((len(self.low), w.n, w.m), np.complex64)
         self.C = np.zeros((w.A, w.n, w.m), np.complex64)
         self.used = np.zeros((w.n, w.m), np.float32)
+        self.lost = np.zeros((w.n, w.m), np.float32)
         self.many = 0
 
     def add(self, V: np.ndarray, y: np.ndarray, weight: float) -> None:
@@ -647,6 +657,7 @@ def combine(load, seen: list[Seen], at: int, size: tuple, k: int = 2, fwhm: floa
         o = cv2.warpAffine(1 - np.float32(hole), M, (W, H), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderValue=0)
         pile.append(np.where(o > .99, b, np.nan))
     pile = np.stack(pile)
+    common = max(float(np.median([seen[i].shape[0] for i in some])), 1.)
     with np.errstate(all="ignore"):
         import warnings
         with warnings.catch_warnings():
@@ -659,6 +670,7 @@ def combine(load, seen: list[Seen], at: int, size: tuple, k: int = 2, fwhm: floa
     big = np.float32
     pic, err = np.zeros((H * k, W * k), big), np.zeros((H * k, W * k), big)
     used, score, faint = np.zeros((H * k, W * k), big), np.zeros((H * k, W * k), big), np.zeros((H * k, W * k), big)
+    plain = np.zeros((H * k, W * k), big)
     from . import room
     need = (w.A * (w.A + 1) / 2 + w.A) * n * m * 8 * 1.3
     batch = max(1, min(len(spots), int(.4 * room.free() / need)))
@@ -667,9 +679,21 @@ def combine(load, seen: list[Seen], at: int, size: tuple, k: int = 2, fwhm: floa
     with ThreadPoolExecutor(max(1, threads)) as pool:
         for b in range(0, len(order), batch):
             mine = order[b:b + batch]
-            sky = {t: None for t in mine}
-            for turn in range(2):
-                sums = {t: _Sum(w) for t in mine}
+            sky, doubt = {t: None for t in mine}, {}
+            sums = {}
+
+            def close(t):
+                X, noise, said = sums[t].solve()                         # noqa: B023
+                sky[t] = X                                               # noqa: B023
+                return noise, said
+            for turn in range(4):                                        # 0：見当で見分ける　1：解いた空で見分ける　2・3：見当が外れていた場所だけ、受け入れてから、もう一度
+                if turn == 2:
+                    if not doubt:
+                        break
+                again = mine if turn < 2 else list(doubt)
+                if turn:
+                    list(pool.map(close, again))
+                sums.update({t: _Sum(w) for t in again})
                 for number, i in enumerate(use):
                     a, M, shape = ready(i)
                     s, P = seen[i], w.blur(shape)
@@ -688,10 +712,13 @@ def combine(load, seen: list[Seen], at: int, size: tuple, k: int = 2, fwhm: floa
                         V = w.road(P, d - o, s.clear)                    # noqa: B023
                         if turn == 0:                                    # noqa: B023
                             g = cv2.warpAffine(guess, np.float64([[1, 0, cx - (d - o)[0]], [0, 1, cy - (d - o)[1]]]), (m, n), flags=cv2.INTER_CUBIC | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REPLICATE) * s.clear      # noqa: B023
-                            slack, rate = .5, .3
+                            odd = (common / max(s.shape[0], 1.)) ** 2                          # 見当の絵より細い写真では、星の真ん中が、この倍だけ明るい
+                            slack, rate = .5 * max(odd, 1.), .3 + abs(odd - 1)
                         else:
                             g = np.float32(FT.ifft2((V * sky[t]).sum(0)).real)
                             slack, rate = .1, .1
+                            if turn == 2:                 # noqa: B023
+                                slack, rate = slack + .5 * doubt[t], rate + .8 * doubt[t]
                         up = np.maximum(g - np.median(g), 0)
                         room_ = 5 * np.sqrt(s.noise ** 2 + up * grain[i]) + slack * _span(g) + rate * up
                         off = np.nan_to_num(y - g)
@@ -702,37 +729,40 @@ def combine(load, seen: list[Seen], at: int, size: tuple, k: int = 2, fwhm: floa
                         q = sums[t]                                      # noqa: B023
                         q.add(V, np.where(fine, y, g), 1 / s.noise ** 2)           # noqa: B023
                         q.used += fine
-                    list(pool.map(one, mine))
+                        q.lost += got & bad
+                    list(pool.map(one, again))
                     say(b, len(order), turn, number, len(use))
 
-                def close(t):
-                    X, noise, said = sums[t].solve()                     # noqa: B023
-                    sky[t] = X                                           # noqa: B023
-                    return noise, said
-                if turn == 0:
-                    list(pool.map(close, mine))
-                    continue
-                if chosen is None:
-                    t = min(mine, key=lambda t: abs(spots[t][0] + spots[t][1] - H) + abs(spots[t][2] + spots[t][3] - W))
-                    chosen = finest(w, *close(t))
-                G = _round(w, chosen)
+                if turn == 1:
+                    for t in mine:                                       # 何枚もが同じ所で外れるなら、間違っているのは写真ではなく、解いた空の方
+                        lost = cv2.dilate(sums[t].lost / np.maximum(sums[t].lost + sums[t].used, 4), np.ones((3, 3), np.uint8))
+                        if len(use) >= 5 and (lost > WRONG).any():
+                            doubt[t] = np.float32(cv2.dilate(np.uint8(lost > WRONG), np.ones((5, 5), np.uint8)))
+            if chosen is None:
+                t = min(mine, key=lambda t: abs(spots[t][0] + spots[t][1] - H) + abs(spots[t][2] + spots[t][3] - W))
+                chosen = finest(w, *close(t))
+            G = _round(w, chosen)
 
-                def finish(t):
-                    noise, said = close(t)
-                    y0, y1, x0, x1 = spots[t]
-                    cy, cx = corner[t]
-                    here = np.s_[(y0 - cy) * k:(y1 - cy) * k, (x0 - cx) * k:(x1 - cx) * k]
-                    there = np.s_[y0 * k:y1 * k, x0 * k:x1 * k]
-                    pic[there] = FT.ifft2(w.join(sky[t] * G)).real[here]                             # noqa: B023
-                    n_used = np.maximum(sums[t].used, 0)                 # noqa: B023
-                    n_fine = cv2.resize(n_used, (m * k, n * k), interpolation=cv2.INTER_NEAREST)[here]
-                    used[there] = n_fine
-                    thin = np.sqrt(sums[t].many / np.maximum(n_fine, .5))                            # noqa: B023
-                    err[there] = _grain(w, G, noise) * thin
-                    deep = np.sqrt(float(said.sum()) / (n * m))
-                    faint[there] = thin / max(deep * w.A, 1e-30)
-                    score[there] = (FT.ifft2(w.join(sums[t].C)).real[here] * w.A / max(deep, 1e-30)) / thin                  # noqa: B023
-                list(pool.map(finish, mine))
+            def finish(t):
+                noise, said = close(t)
+                y0, y1, x0, x1 = spots[t]
+                cy, cx = corner[t]
+                here = np.s_[(y0 - cy) * k:(y1 - cy) * k, (x0 - cx) * k:(x1 - cx) * k]
+                there = np.s_[y0 * k:y1 * k, x0 * k:x1 * k]
+                pic[there] = FT.ifft2(w.join(sky[t] * G)).real[here]                             # noqa: B023
+                n_used = np.maximum(sums[t].used, 0)                 # noqa: B023
+                n_fine = cv2.resize(n_used, (m * k, n * k), interpolation=cv2.INTER_NEAREST)[here]
+                used[there] = n_fine
+                thin = np.sqrt(sums[t].many / np.maximum(n_fine, .5))                            # noqa: B023
+                err[there] = _grain(w, G, noise) * thin
+                deep = np.sqrt(float(said.sum()) / (n * m))
+                faint[there] = thin / max(deep * w.A, 1e-30)
+                plain[there] = 1 / max(deep * w.A, 1e-30)
+                score[there] = (FT.ifft2(w.join(sums[t].C)).real[here] * w.A / max(deep, 1e-30))                  # noqa: B023
+            list(pool.map(finish, mine))
+    # 空の明るさを引いてから、画素を捨てた分だけ弱める（先に弱めると、捨てた所の形が、明るさの段になって残る）
+    full_ = np.maximum(faint, 1e-30)
+    score = (score - _soft(score, _near(chosen, k))) * (plain / full_)
     return pic, err, used, score, float(chosen), faint
 
 
@@ -740,8 +770,8 @@ def combine(load, seen: list[Seen], at: int, size: tuple, k: int = 2, fwhm: floa
 
 def catalogue(pic: np.ndarray, err: np.ndarray, score: np.ndarray, used: np.ndarray, faint: np.ndarray, fwhm: float, k: int, level_: float = FIND) -> np.ndarray:
     """(x, y, 明るさ, 明るさの誤差, 雑音の何倍, 形の合い具合)。x・y は基準の写真の座標（左上の画素の真ん中が 0, 0）"""
-    n = max(15, int(8 * fwhm * k) | 1)
-    flat = score - _soft(score, n)
+    n = _near(fwhm, k)
+    flat = score
     edge = int(np.ceil(fwhm * k))                                        # 端と、写真の足りない所では、星を数えない
     safe = np.zeros(pic.shape, np.uint8)
     safe[edge:-edge, edge:-edge] = used[edge:-edge, edge:-edge] >= .4 * np.median(used)
@@ -787,6 +817,11 @@ def catalogue(pic: np.ndarray, err: np.ndarray, score: np.ndarray, used: np.ndar
     out = np.column_stack([(fit[:, 0] + .5) / k - .5, (fit[:, 1] + .5) / k - .5, light, wrong, light / wrong, fit[:, 4]])
     out = out[(flat[y, x] > level_) & (light > level_ * wrong) & (fit[:, 3] < s) & (fit[:, 4] < .5)]           # どちらの測り方でも、確かな物だけ
     return out[np.argsort(-out[:, 2], kind="stable")]
+
+
+def _near(fwhm: float, k: int) -> int:
+    """空の明るさを読む、まわりの広さ（仕上げの画素）"""
+    return max(15, int(8 * fwhm * k) | 1)
 
 
 def _soft(a: np.ndarray, n: int) -> np.ndarray:
@@ -877,10 +912,17 @@ def stack(load, many: int, k: int = 2, at: int | None = None, fwhm: float | None
         for i, s in enumerate(pool.map(lambda i: read(clean(i), full), range(many))):
             seen.append(s)
             say("読む", i + 1, many)
+    known = [s.shape[1] for s in seen if len(s.stars) >= 5]
+    if len(known) >= 5:                                                  # 裾の形は、同じ望遠鏡・同じ夜ならほぼ同じ。大きく外れた写真だけ、読み直す
+        tail = float(np.median(known))
+        for i, s in enumerate(seen):
+            if abs(np.log(max(s.shape[1] - 1.2, .1) / max(tail - 1.2, .1))) > .15 and len(s.stars):
+                seen[i] = read(clean(i), full, (*s.shape[:1], tail, *s.shape[2:]), tail)
     if max(len(s.stars) for s in seen) < 3:
         raise SkyError("星が 3 つ以上見つかりません（月や惑星は、まだこの命令では扱えません）")
     if at is None:                                                       # 基準：点がいちばんよく見える写真
-        at = max(range(many), key=lambda i: min(len(seen[i].stars), 200) ** .5 / (seen[i].noise * seen[i].shape[0]) * (np.median(seen[i].stars[:20, 2]) if len(seen[i].stars) else 0))
+        usual = float(np.median([s.shape[0] for s in seen if len(s.stars)]))
+        at = max(range(many), key=lambda i: min(len(seen[i].stars), 200) ** .5 / (seen[i].noise * max(seen[i].shape[0], .8 * usual)) * (np.median(seen[i].stars[:20, 2]) if len(seen[i].stars) else 0))
     if len(seen[at].stars) < 3:
         raise SkyError(f"基準の写真（{at + 1} 枚目）に、星が 3 つ以上見つかりません")
     together(seen, at)
@@ -900,7 +942,7 @@ def stack(load, many: int, k: int = 2, at: int | None = None, fwhm: float | None
             _lights(mine, at)
             level(mine, at, size)
         out.append(combine(lambda i: load(i)[..., c], mine, at, size, k, fwhm if fwhm or not out else out[0][4], full, hot, gain, threads,            # noqa: B023
-                           lambda b, tiles, turn, n, all_: say("重ねる", (c * tiles + b) * 2 * all_ + (turn * all_ + n + 1) * max(1, tiles) // max(1, tiles), colours * tiles * 2 * all_)))           # noqa: B023
+                           lambda b, tiles, turn, n, all_: say("重ねる", (c * tiles + b) * 2 * all_ + min(turn * all_ + n + 1, 2 * all_), colours * tiles * 2 * all_)))           # noqa: B023
     pic, err = np.dstack([o[0] for o in out]), np.dstack([o[1] for o in out])
     used, score = np.minimum.reduce([o[2] for o in out]), np.float32(sum(o[3] for o in out) / np.sqrt(len(out)))
     done = Done(pic, err, used, score, out[0][4], seen=seen, at=at)
