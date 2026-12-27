@@ -257,7 +257,7 @@ class Desk:
             to.touch()
         return to
 
-    def add(self, tab: str, path: Path) -> list[str]:
+    def add(self, tab: str, path: Path, missed: list | None = None) -> list[str]:
         """計算機の中の絵・動画・フォルダを、一覧に入れる"""
         path = Path(path).expanduser()
         if tab not in KINDS:
@@ -274,7 +274,17 @@ class Desk:
                 return [self._in(tab, path, True)] if len(shots) >= 4 else [self._in(tab, f) for f in files if f.suffix.lower() in F.FILM]
             if len(files) > MOST:
                 raise UiError(f"ファイル数が上限を超えています（{len(files)} 件。一度に {MOST} 件まで）")
-            return [self._in(tab, f) for f in files]
+            got, bad = [], []
+            for f in files:                                              # 壊れた絵が混ざっていても、ほかの絵は受け取る
+                try:
+                    got.append(self._in(tab, f))
+                except UiError as error:
+                    bad.append(str(error))
+            if not got:
+                raise UiError("\n".join(bad[:3]))
+            if missed is not None:
+                missed += bad
+            return got
         if path.suffix.lower() not in KINDS[tab]:
             raise UiError(f"{path.name}：対応していないファイル形式です")
         if tab == "camera" and path.suffix.lower() in PICTURE:            # 連番の絵は、フォルダで 1 つの動画とみなす
@@ -303,7 +313,10 @@ class Desk:
                 with Image.open(path) as im:
                     i.size, i.grown = im.size, PF.grown(im)
         except (F.SkyFileError, PF.PicFileError, OSError, ValueError) as error:
-            raise UiError(f"{path.name}：ファイルを読み込めません（{error}）") from None
+            why = "ファイルを開く権限がありません" if isinstance(error, PermissionError) else "ファイルを読み込めません。壊れているか、対応していない形式です"
+            if isinstance(error, (F.SkyFileError, PF.PicFileError)):
+                why = "ファイルを読み込めません（" + formal(str(error).removeprefix(path.name + "：")) + "）"
+            raise UiError(f"{path.name}：{why}") from None
         with self.lock:
             self.items[i.id] = i
         return i.id
@@ -753,7 +766,8 @@ def served(desk: Desk, port: int = 0) -> tuple[ThreadingHTTPServer, str]:
                 raise UiError("要求のサイズが上限を超えています")
             a = json.loads(self.rfile.read(long) or b"{}")
             if path == "/api/path":
-                self.say({"ids": desk.add(a["tab"], Path(str(a["path"]).strip().strip('"')))})
+                missed = []
+                self.say({"ids": desk.add(a["tab"], Path(str(a["path"]).strip().strip('"')), missed), "missed": missed})
             elif path == "/api/run":
                 self.say({"job": desk.ask(a)})
             elif path == "/api/stop":

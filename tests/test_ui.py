@@ -238,6 +238,19 @@ def test_a_picture_enlarged_here_is_known_again(page, tmp_path):
     assert ui.formal("もう大きくしてある絵が 1 枚ありました。元の絵から一度に大きくする方が、きれいです").startswith("拡大済みの画像が含まれています")
 
 
+def test_one_broken_picture_does_not_stop_the_rest(page, tmp_path):
+    folder = tmp_path / "まとめ"
+    folder.mkdir()
+    for name, body in (("a.png", png(drawn())), ("b.png", b"broken"), ("c.png", png(drawn(1)))):
+        (folder / name).write_bytes(body)
+    missed = []
+    got = page.desk.add("finish", folder, missed)
+    assert [page.desk.item(i).name for i in got] == ["a.png", "c.png"]
+    assert missed == ["b.png：ファイルを読み込めません。壊れているか、対応していない形式です"]      # 場所や、英語の文は出さない
+    with pytest.raises(ui.UiError, match="b.png"):
+        page.desk.add("finish", folder / "b.png")
+
+
 def test_what_is_too_big_is_refused_before_it_is_taken(page, monkeypatch):
     monkeypatch.setattr(ui, "BIG", 1000)
     code, got = page.up("finish", "大.png", b"x" * 2000)

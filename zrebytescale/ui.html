@@ -161,6 +161,7 @@ const el=(t,a={},...c)=>{const e=document.createElement(t);for(const k in a){con
 const api=async(p,b)=>{let r;try{r=await fetch(p,{method:b===undefined?'GET':'POST',headers:{'X-Key':KEY},body:b===undefined?undefined:JSON.stringify(b)})}catch{throw Error('アプリケーションに接続できません。終了している場合は、再起動してください')}const j=await r.json();if(!r.ok)throw Error(j.error);return j};
 const url=(p,o)=>p+'?'+new URLSearchParams({...o,k:KEY});
 let bell;const say=t=>{const e=$('#toast');e.textContent=t;e.hidden=false;clearTimeout(bell);bell=setTimeout(()=>e.hidden=true,6500)};
+const sayBad=a=>{if(a.length)say(a.slice(0,3).join('\n')+(a.length>3?`\nほか ${a.length-3} 件`:''))};
 const guard=f=>async(...a)=>{try{return await f(...a)}catch(e){say(e.message)}};
 
 const ALL='.png,.jpg,.jpeg,.webp,.bmp,.tga,.tif,.tiff',FILM='.avi,.mov,.mp4,.mkv',TABS={
@@ -347,12 +348,12 @@ const send=guard(async files=>{
  const tab=u.tab,g=Date.now()+'-'+(++batch);let first=null,bad=[],n=0;
  for(const f of ok){if(ok.length>1||f.size>5e7){$('#toast').textContent=`読み込み中　${++n} / ${ok.length}`;$('#toast').hidden=false}
   try{const r=await fetch('/api/up?'+new URLSearchParams({tab,g,name:f.name}),{method:'POST',headers:{'X-Key':KEY},body:f}),j=await r.json();if(!r.ok)throw Error(j.error);first=first||j.ids[0]}catch(e){bad.push(e.message)}}
- $('#toast').hidden=true;if(first)u.on[tab]=first;await look();if(bad.length)say(bad.slice(0,3).join('\n')+(bad.length>3?`\nほか ${bad.length-3} 件`:''))});
+ $('#toast').hidden=true;if(first)u.on[tab]=first;await look();sayBad(bad)});
 $('#files').onchange=$('#dir').onchange=e=>{const f=[...e.target.files];e.target.value='';if(f.length)send(f)};
 $('#pickB').onclick=menu;$('#dirB').onclick=()=>$('#dir').click();
 const ask=(h,p,v,y)=>new Promise(done=>{const d=$('#ask');d.querySelector('h1').textContent=h;d.querySelector('p').textContent=p;d.querySelector('p').hidden=!p;$('#askT').value=v;$('#askY').textContent=y;d.returnValue='no';d.onclose=()=>done(d.returnValue==='yes'?$('#askT').value.trim():null);d.showModal();$('#askT').select()});
 $('#askT').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();$('#askY').click()}};
-$('#pathB').onclick=guard(async()=>{const p=await ask('ファイルまたはフォルダのパスを指定','','','追加');if(!p)return;const r=await api('/api/path',{tab:u.tab,path:p});u.on[u.tab]=r.ids[0];await look()});
+$('#pathB').onclick=guard(async()=>{const p=await ask('ファイルまたはフォルダのパスを指定','','','追加');if(!p)return;const r=await api('/api/path',{tab:u.tab,path:p});u.on[u.tab]=r.ids[0];await look();sayBad(r.missed)});
 $('#outB').onclick=guard(async()=>{const p=await ask('出力先フォルダの変更','',S.out,'変更');if(p){await api('/api/out',{path:p});await look()}});
 const help=()=>{const d=$('#help');if(!d.open)d.showModal();const h=$('#h-'+u.tab);$('.hb').scrollTop=h.offsetTop-$('.hb').offsetTop-8};$('#helpB').onclick=help;$('#helpX').onclick=()=>$('#help').close();addEventListener('keydown',e=>{if(e.key==='F1'){e.preventDefault();help()}});
 $('#openB').onclick=guard(()=>api('/api/out',{}));
