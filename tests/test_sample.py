@@ -32,6 +32,7 @@ def db(a, b):
     return float(10 * np.log10(255 ** 2 / np.mean((np.float32(a[..., :3]) - np.float32(b[..., :3])) ** 2)))
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("kind, turn, long, blur, side", [("jet", 34, 14, .5, 48), ("boat", 197, 10, .5, 48), ("delta", 301, 40, 3., 128)])
 def test_what_it_is_and_which_way_it_points_come_out_of_a_few_pixels(kind, turn, long, blur, side):
     f, _ = Q.photo(kind, turn, long, blur, 2., side, 3, (.14, 250.))
@@ -41,6 +42,7 @@ def test_what_it_is_and_which_way_it_points_come_out_of_a_few_pixels(kind, turn,
     assert np.hypot(t["at"][0] - (side - 1) / 2, t["at"][1] - (side - 1) / 2) < .04 * long
 
 
+@pytest.mark.slow
 def test_the_shadow_is_found_and_none_is_made_up():
     side, box = 64, box_of("prop", 20, 18, 64)
     seen = {}
@@ -51,6 +53,7 @@ def test_the_shadow_is_found_and_none_is_made_up():
     assert abs(seen["ある"][0] - .16 * 18) < 1 and abs(seen["ある"][1] - 215) < 20
 
 
+@pytest.mark.slow
 def test_the_drawing_is_nearer_the_truth_than_enlarging_and_leaves_no_ghost():
     kind, turn, long, side, k = "jet", 118, 13, 48, 10
     f, T = Q.photo(kind, turn, long, .5, 2., side, 11, (.13, 300.), k)
@@ -66,6 +69,7 @@ def test_the_drawing_is_nearer_the_truth_than_enlarging_and_leaves_no_ghost():
     assert db(big[inside], v[inside]) > db(plain[inside], v[inside]) + 2 and edge > 40                 # 色は合っていて、輪郭はくっきり
 
 
+@pytest.mark.slow
 def test_nothing_changes_far_from_the_box():
     f = rgba(Q.photo("car", 70, 16, .6, 2., 96, 5, (.12, 100.))[0])
     big, _ = SM.redraw(f, ALL[3:4], [box_of("car", 70, 16, 96)], 1.)
@@ -75,6 +79,7 @@ def test_nothing_changes_far_from_the_box():
     assert min(ys.min(), xs.min()) > 25 and max(ys.max(), xs.max()) < 70
 
 
+@pytest.mark.slow
 def test_another_thing_than_the_samples_is_told():
     f, _ = Q.photo("car", 210, 24, .5, 2., 72, 8, None)
     _, t = SM.find(f, [ALL[0], ALL[4]], box_of("car", 210, 24, 72))
@@ -95,6 +100,7 @@ def test_a_sample_may_stand_on_one_plain_colour_but_not_on_a_scene():
         SM.shape_of(np.zeros((30, 30, 4), np.uint8))
 
 
+@pytest.mark.slow
 def test_the_command_writes_the_part_and_says_it_was_drawn_from_a_sample(tmp_path, capsys):
     import PIL.Image as IM
     f, _ = Q.photo("prop", 300, 15, .5, 2., 60, 2, (.12, 60.))

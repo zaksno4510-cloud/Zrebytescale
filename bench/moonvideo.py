@@ -4,6 +4,7 @@
 画面の場所ごとに、ゆがみ方とぼけ方が違う。コマごとに良い瞬間と悪い瞬間があるのも、膜から自然に出る。"""
 from __future__ import annotations
 
+import struct
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
@@ -151,6 +152,20 @@ def saturn(h: int = 400, w: int = 640, seed: int = 0, globe: float = 98., tilt: 
     return np.float32(np.clip(cv2.resize(np.float32(out), (w, h), interpolation=cv2.INTER_AREA), 0, 1))
 
 
+def write(folder) -> None:
+    """ほかのソフトと比べるための、答えつきの惑星の動画 3 本（SER・16 ビット白黒）。答えは、同じ名前の 16 ビットの PNG（_望遠鏡の限界・_元の姿）"""
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, scene, seeing, seed in (("jupiter_3", jupiter(512, 41), 3., 51), ("jupiter_5", jupiter(512, 42), 5., 52), ("saturn_4", saturn(400, 640, 43), 4., 53)):
+        v = video(scene, 200, seeing, light=1500, wide=2., nodes=5, seed=seed)
+        f = np.uint16(np.clip(np.rint(v.frames * 55000 + 2000), 0, 65535))
+        with open(folder / f"{name}.ser", "wb") as out:
+            out.write(b"LUCAM-RECORDER" + struct.pack("<7i", 0, 0, 0, f.shape[2], f.shape[1], 16, len(f)) + b" " * 120 + struct.pack("<2q", 0, 0))
+            f.tofile(out)
+        for kind, a in (("望遠鏡の限界", v.truth), ("元の姿", v.sharp)):
+            (folder / f"{name}_{kind}.png").write_bytes(cv2.imencode(".png", np.uint16(np.clip(np.rint(a * 55000 + 2000), 0, 65535)))[1].tobytes())
+        print(f"{name}：200 コマ、空気の粗さ {seeing:g}")
+
+
 def main() -> None:
     import argparse
     import sys
@@ -160,7 +175,10 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--measure", type=int, default=200, help="コマの数")
     p.add_argument("--seeing", type=float, nargs="+", default=[3., 4., 5.], help="空気の粗さ（口径 / r0）")
+    p.add_argument("--write", type=Path, help="測らずに、答えつきの惑星の動画 3 本を、このフォルダに書く")
     a = p.parse_args()
+    if a.write:
+        return write(a.write)
 
     def near(x, t, e=34):
         """位置だけを合わせた時の、答えとの近さ（dB）"""
@@ -172,11 +190,14 @@ def main() -> None:
             b = cv2.warpAffine(np.float32(x), np.float32([[1, 0, -q - d[0]], [0, 1, -y - d[1]]]), box.shape[::-1], flags=cv2.INTER_CUBIC)
             best = min(best, float(np.mean((b - b.mean() - box + box.mean()) ** 2)))
         return -10 * np.log10(best / np.ptp(t) ** 2)
-    print("粗さ　読んだ粗さ　1 コマ　重ねただけ　moon（dB）")
+    print("答え 1：望遠鏡の限界の姿（moon は --lens 0）　答え 2：元の絵そのもの（moon は初期設定）。どれも dB\n粗さ　読んだ粗さ　｜答え 1：1 コマ　重ねただけ　moon　｜答え 2：1 コマ　重ねただけ　moon")
     for s in a.seeing:
         v = video(jupiter(512, 3), a.measure, s, light=1500, seed=7, wide=2., nodes=5)
-        m, _ = together(lambda i: v.frames[i][..., None], a.measure)
-        print(f"{s:g}　{m.rough:.1f}　" + "　".join(f"{near(x[..., 0], v.truth):.1f}" for x in (m.one, m.plain, m.picture)))
+        line = []
+        for lens, answer in ((0., v.truth), (1., v.sharp)):
+            m, _ = together(lambda i: v.frames[i][..., None], a.measure, lens=lens)
+            line.append("　".join(f"{near(x[..., 0], answer):.1f}" for x in (m.one, m.plain, m.picture)))
+        print(f"{s:g}　{m.rough:.1f}　｜" + "　｜".join(line), flush=True)
 
 
 if __name__ == "__main__":

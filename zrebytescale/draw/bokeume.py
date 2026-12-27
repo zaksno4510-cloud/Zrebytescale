@@ -40,10 +40,10 @@ BLURRED = 1.3        # a line whose edge takes more than this many px to rise is
 LEAST_RATIO = 0.4    # a blurred line is drawn at least this share of its measured width
 LIGHT = 32.0         # a line must be this much darker than the darkest lines to be drawn darker
 INKY = 40.0          # a line is ink (drawn darker when blurred) only when its colour is this grey (max−min of r,g,b);
-                     # a coloured line (a hair strand, a skin-coloured profile) keeps its colour (12-13: rine's hair
+                     # a coloured line (a hair strand, a skin-coloured profile) keeps its colour (12-13: a trial face's hair
                      # strands came out black)
 INK_LUMA = 140.0     # and darker than this
-WIDE_INK = 4.0       # and at most this wide (px of the original): a wider dark mark is a filled shape (12-13: rine's
+WIDE_INK = 4.0       # and at most this wide (px of the original): a wider dark mark is a filled shape (12-13: a trial face's
 INK_TRUE = 55.0      # an ink line's own lightness at the most (when the picture's darkest lines are paler, blurred)
 ON_LINES = 0.6       # share of a stroke's middle that must lie on the drawing's lines
 LONG = 3.0           # lashes at 6x came out as one thick stroke) — and at least LONG widths long
@@ -121,7 +121,7 @@ def _restore(vec: dict, rgb: np.ndarray, lines: np.ndarray) -> int:
 def _inky(s: dict, rgb: np.ndarray | None = None, lines: np.ndarray | None = None) -> bool:
     """An ink line (drawn again): grey and dark under it in the original, and lying on the drawing's lines. A
     coloured line (a hair strand, a skin-coloured profile, a highlight) and a dark filled shape (lashes, a pupil)
-    are left to the faithful enlargement (12-13: rine's strands came out as blobs, her lashes at 6x as one thick
+    are left to the faithful enlargement (12-13: a trial face's strands came out as blobs, her lashes at 6x as one thick
     olive stroke — the line finder's colour was not the colour under the line)."""
     c = np.asarray(s["colour"], np.float32)
     if rgb is not None:

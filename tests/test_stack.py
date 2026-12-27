@@ -42,6 +42,7 @@ def test_a_ramp_stays_a_ramp_when_slid():
         assert np.abs(SH.slide(ramp.T, 0, v)[12:-12, 12:-12] - (ramp.T - v)[12:-12, 12:-12]).max() < 1e-3
 
 
+@pytest.mark.slow
 def test_the_alignment_does_not_lean_to_whole_pixels():
     a = cv2.cvtColor(big(160), cv2.COLOR_RGB2GRAY)
     small = lambda v: cv2.resize(SH.slide(a, v * 4, 0), (160, 160), interpolation=cv2.INTER_AREA)     # noqa: E731
@@ -67,6 +68,7 @@ def test_still_shots_are_said_to_be_still_and_only_lose_noise():
     assert db(r.picture, true) > db(SK.stack(fr[:1], 2).picture, true)
 
 
+@pytest.mark.slow
 def test_a_thing_that_moved_leaves_no_ghost():
     fr, true = shots()
     for i in range(1, 6):
@@ -85,6 +87,7 @@ def test_a_picture_of_something_else_is_not_used():
     assert db(r.picture, true) > db(cv2.resize(np.float32(fr[0]), None, fx=2, fy=2, interpolation=cv2.INTER_LANCZOS4), true) + 3
 
 
+@pytest.mark.slow
 def test_turned_and_grown_shots_are_laid_too():
     a = big(160)
     def shot(deg, grow, dx):
@@ -96,12 +99,14 @@ def test_turned_and_grown_shots_are_laid_too():
     assert db(SK.stack(fr, 2).picture, true) > db(cv2.resize(np.float32(fr[0]), None, fx=2, fy=2, interpolation=cv2.INTER_LANCZOS4), true) + 2
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("k", [1, 3])
 def test_other_sizes(k):
     fr, _ = shots()
     assert SK.stack(fr, k).picture.shape == (96 * k, 96 * k, 3)
 
 
+@pytest.mark.slow
 def test_the_command_makes_one_or_all(tmp_path):
     from PIL import Image
     d = tmp_path / "in"
@@ -118,6 +123,7 @@ def test_the_command_makes_one_or_all(tmp_path):
     assert main(["stack", str(d / "a8.png"), "-o", str(tmp_path / "x.png")]) == 2
 
 
+@pytest.mark.slow
 def test_only_what_changed_is_made_again(tmp_path):
     """--all をもう一度：何も変わらなければそのまま、設定や、重ねる絵のどれかが変われば作り直す"""
     from PIL import Image
@@ -139,6 +145,7 @@ def test_only_what_changed_is_made_again(tmp_path):
     assert go(noise=30., k=3) == every
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("draw", [False, True])
 def test_near_things_that_move_more_than_far_ones_are_still_laid_together(draw):
     """視差：下（手前）ほど大きくずれる連番。絵ぜんたいで一つの動きでは合わない"""
@@ -160,6 +167,7 @@ def test_near_things_that_move_more_than_far_ones_are_still_laid_together(draw):
     assert got.used[10:-10, 10:-10].mean() > 4.5
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("period", [1.7, 1.45, 1.25])
 def test_stripes_finer_than_a_pixel_do_not_blow_up(period):
     n, k, r = 128, 16, np.random.default_rng(1)

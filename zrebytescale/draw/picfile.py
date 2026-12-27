@@ -22,6 +22,8 @@ from PIL.PngImagePlugin import PngInfo
 
 SUFFIXES = (".png", ".tga", ".tif", ".tiff", ".bmp", ".jpg", ".jpeg", ".webp")
 CLEAR = (".png", ".tga", ".tif", ".tiff", ".webp")          # can hold a clear background
+GROWN = "Zrebytescale; enlarged "                       # 大きくした絵に付ける印（Exif の Software）。もう一度大きくする時に、元の絵から作るよう知らせるため
+MARKED = (".png", ".tif", ".tiff", ".jpg", ".jpeg", ".webp")
 NOTED = tuple(s for s in SUFFIXES if s != ".bmp")           # 説明（Info.note）を書き込める
 XMP = ('<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" '
        'xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:description><rdf:Alt><rdf:li xml:lang="x-default">%s</rdf:li></rdf:Alt></dc:description>'
@@ -43,10 +45,22 @@ class Info:
     compression: str | None = None
     deep: bool = False            # more than 8 bits a channel in the file: read as 8
     note: str | None = None       # words to write into the file (NOTED)
+    grown: float = 1.             # このソフトで、もう何倍に大きくしてあるか
 
 
 def is_picture(path) -> bool:
     return Path(path).suffix.lower() in SUFFIXES
+
+
+def grown(im: Image.Image) -> float:
+    """このソフトで大きくした絵なら、その倍率。ほかの絵は 1"""
+    try:
+        if im.format == "PNG" and "exif" not in im.info:                 # 印の無い PNG で、絵ぜんたいを読みに行かない
+            return 1.
+        said = str(im.getexif().get(305, ""))
+        return max(float(said[len(GROWN):].rstrip("x")), 1.) if said.startswith(GROWN) else 1.
+    except Exception:                                                     # 壊れた Exif は、よくある。絵は読めるので、印だけをあきらめる
+        return 1.
 
 
 def read(path) -> tuple[np.ndarray, Info]:
@@ -64,7 +78,7 @@ def read(path) -> tuple[np.ndarray, Info]:
             deep = im.mode.startswith(("I", "F")) or (path.suffix.lower() == ".png" and _bits(path) > 8)
             dpi = im.info.get("dpi")
             info = Info(path.suffix.lower(), im.mode, tuple(float(v) for v in dpi) if dpi and min(dpi) > 0 else None,
-                        im.info.get("icc_profile"), im.info.get("compression"), deep)
+                        im.info.get("icc_profile"), im.info.get("compression"), deep, grown=grown(im))
             im = ImageOps.exif_transpose(im)                 # 写真の「横向き」の印：書く時には残らないので、先に起こす
             if im.mode.startswith(("I", "F")):
                 a = np.nan_to_num(np.asarray(im).astype(np.float64), posinf=0, neginf=0)
@@ -152,6 +166,9 @@ def write(path, rgba: np.ndarray, info: Info | None = None) -> None:
         keep["xmp"] = (XMP % escape(info.note)).encode("utf-8")
     elif info.note:                                          # tga：255 バイトまで
         keep["id_section"] = info.note.encode("utf-8")[:255].decode("utf-8", "ignore").encode("utf-8")
+    if info.grown > 1 and suffix in MARKED:
+        keep["exif"] = Image.Exif()
+        keep["exif"][305] = f"{GROWN}{info.grown:.4g}x"
     _whole(path, lambda part: im.save(part, **keep))
 
 

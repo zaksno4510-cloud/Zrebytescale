@@ -98,6 +98,7 @@ def test_names_cannot_leave_the_folder(page):
     assert code == 400 and "読み込めません" in got["error"] and len(page.desk.items) == 1
 
 
+@pytest.mark.slow
 def test_the_same_picture_as_the_command(page, tmp_path):
     a = png(drawn())
     i = page.up("finish", "絵 1.png", a)[1]["ids"][0]
@@ -135,6 +136,7 @@ def test_a_part_and_a_wrong_part(page):
     assert page.ask("/api/run", {"tab": "finish", "items": [i], "scale": "-o x"})[0] == 400
 
 
+@pytest.mark.slow
 def test_stacking_and_what_went_wrong(page, tmp_path):
     folder = tmp_path / "連番"
     folder.mkdir()
@@ -214,13 +216,76 @@ def test_copies_left_by_a_closed_window_are_swept(page, tmp_path):
 def test_names_and_words_for_work(page):
     room = page.desk.work / "r"
     room.mkdir()
-    for n in ("車.png", "車_1コマ.png", "車_見やすい版.png", "車_合わない所.png"):
+    for n in ("車.png", "車_1コマ.png", "車_描き直し_見やすい版.png", "車_合わない所.png"):
         (room / n).write_bytes(b"x")
     page.desk.out.mkdir(parents=True)
     (page.desk.out / "車.png").write_bytes(b"old")
     job = ui.Job("j", "camera", ["i1"], "車.png", ["camera"], room)
     page.desk._keep(job, sorted(room.iterdir()))
-    assert {m[0] for m in job.made} == {"車_2.png", "車_2_処理前.png", "車_2_視認性強調.png", "車_2_不一致マップ.png"}
+    assert {m[0] for m in job.made} == {"車_2.png", "車_2_処理前.png", "車_2_視認性強調_描き直し.png", "車_2_不一致マップ.png"}
     assert (page.desk.out / "車.png").read_bytes() == b"old"
     assert ui.formal("  もう一度ぼかして、元のコマと合った所：88.3 %　合わない所の地図 → a.png") == "元データとの整合率：88.3 %"
     assert ui.formal("車.png　枠 1,2,30,40　40 コマから　レンズのぼけ 0.6 px　雑音 3.4") == "対象範囲：1,2,30,40　使用フレーム：40　推定ぼけ量：0.6 px　ノイズ量：3.4"
+
+
+def test_a_picture_enlarged_here_is_known_again(page, tmp_path):
+    i = page.up("finish", "a.png", png(drawn()))[1]["ids"][0]
+    job = page.job({"tab": "finish", "items": [i], "method": "auto", "scale": "2"})
+    j = page.up("finish", "写し.png", (page.desk.out / job["made"][0]["name"]).read_bytes())[1]["ids"][0]      # 画面へ落とすと、場所は分からない。絵の中の印で分かる
+    assert {q["id"]: q["grown"] for q in page.ask("/api/state")[1]["items"]} == {i: False, j: True}
+    twice = page.job({"tab": "finish", "items": [i, j], "method": "auto", "scale": "2"})
+    assert twice["state"] == "完了"
+    assert ui.formal("もう大きくしてある絵が 1 枚ありました。元の絵から一度に大きくする方が、きれいです").startswith("拡大済みの画像が含まれています")
+
+
+def test_one_broken_picture_does_not_stop_the_rest(page, tmp_path):
+    folder = tmp_path / "まとめ"
+    folder.mkdir()
+    for name, body in (("a.png", png(drawn())), ("b.png", b"broken"), ("c.png", png(drawn(1)))):
+        (folder / name).write_bytes(body)
+    missed = []
+    got = page.desk.add("finish", folder, missed)
+    assert [page.desk.item(i).name for i in got] == ["a.png", "c.png"]
+    assert missed == ["b.png：ファイルを読み込めません。壊れているか、対応していない形式です"]      # 場所や、英語の文は出さない
+    with pytest.raises(ui.UiError, match="b.png"):
+        page.desk.add("finish", folder / "b.png")
+
+
+def test_what_is_too_big_is_refused_before_it_is_taken(page, monkeypatch):
+    monkeypatch.setattr(ui, "BIG", 1000)
+    code, got = page.up("finish", "大.png", b"x" * 2000)
+    assert code == 400 and "上限" in got["error"] and not list((page.desk.work / "up").rglob("*.png"))
+    assert page.up("finish", "空.png", b"")[0] == 400
+    monkeypatch.setattr(ui, "SPARE", 1 << 60)
+    code, got = page.up("stack", "a.fits", b"x" * 2000)
+    assert code == 400 and "空き容量" in got["error"]
+
+
+@pytest.mark.parametrize("many", (1, 2))
+def test_a_job_that_ends_badly_is_not_called_done(page, monkeypatch, many):
+    """途中で落ちた仕事：1 枚なら、書きかけを残さずエラー。まとめてなら、できた絵だけを残して、そう言う"""
+    ids = [page.up("finish", f"{k}.png", png(drawn(k)))[1]["ids"][0] for k in range(many)]
+    was = ui.subprocess.Popen
+    code = "import sys, pathlib; d = pathlib.Path(sys.argv[1]); d.mkdir(parents=True, exist_ok=True); (d / '0.png').write_bytes(b'x'); print('folder: だめでした'); sys.exit(1)"
+    monkeypatch.setattr(ui.subprocess, "Popen", lambda a, **k: was([sys.executable, "-c", code, str(Path(a[-1]).with_suffix(""))], **k))
+    job = page.job({"tab": "finish", "items": ids, "method": "auto", "scale": "2"})
+    assert (job["state"], len(job["made"])) == (("エラー", 0) if many == 1 else ("一部完了", 1)), job
+    assert any("だめでした" in t for t in job["said"])
+
+
+def test_no_command_words_reach_the_screen():
+    """命令の側の言い方（オプションの名前・枠・コマ・絵）を、画面に出さない"""
+    from zrebytescale import camrun
+    shown = [ui.formal(t) for t in (
+        "camera: 動く物が見つかりません。--box 左,上,幅,高さ で、物の場所を教えてください",
+        "camera: 動く物は見つかりましたが、どれも追えませんでした：同じ物を写したコマが 4 コマありません",
+        "camera: 物を追えたコマが 4 コマありません（枠を物に合わせるか、見本のコマを変えてください）",
+        "camera: 枠が画面（160×90）からはみ出ているか、小さすぎます（12 px 以上）", "camera: 4 コマ以上いります",
+        "sky: 星が 3 つ以上見つかりません（月や惑星の動画には、moon を使ってください）", "sky: 基準の写真（2 枚目）に、星が 3 つ以上見つかりません",
+        "sky: つないだ空が大きすぎて、メモリに入りません（元の画素で 9000×9000）。--scale を小さくするか、写真を減らしてください",
+        "moon: 8 コマ以上いります（何百コマもあると、よく戻ります）", "moon: 同じ物が写ったコマが、8 コマありません", "stack: 重ねるには、絵が 2 枚以上要ります（1 枚なら folder を使ってください）",
+        "渡された、はっきりした絵とは、同じ物と確かめられなかったので、何も借りていません",
+        *camrun.tell({"out": "a.png", "clear": "b.png", "off": "c.png", "box": (1, 2, 3, 4), "used": 9, "blur": .5, "noise": 2., "still": True, "worth": 1., "solid": .5, "fits": .9}, 4))]
+    for t in filter(None, shown):
+        t = t.split(": ", 1)[-1]
+        assert not any(w in t for w in ("--", "コマ", "枠", "絵", "moon", "folder")), t

@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import os
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
 
@@ -40,6 +40,9 @@ UP = set("、。，．")                 # 縦書きで、右上に寄る字
 SMALL = set("ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ")
 PLACES = {"win32": [r"%WINDIR%\Fonts", r"%LOCALAPPDATA%\Microsoft\Windows\Fonts"], "darwin": ["/System/Library/Fonts", "/Library/Fonts", "~/Library/Fonts"],
           "linux": ["/usr/share/fonts", "/usr/local/share/fonts", "~/.local/share/fonts", "~/.fonts"]}
+
+
+NOTE = "字を描き直した絵です。描き直した所の字は、人が教えた字で、絵から読み取った物ではありません"      # 絵のファイルの説明に書く
 
 
 class RetypeError(ValueError):
@@ -544,7 +547,7 @@ def run_cli(a) -> int:
         spots = [(box_of(b, rgba.shape[1::-1]), t) for b, t in zip(a.box or [], a.text or [])]
         big, lines = redraw(rgba, spots, a.scale, a.method, a.font, {"縦": True, "横": False}.get(a.direction))
         a.out.parent.mkdir(parents=True, exist_ok=True)
-        PF.write(a.out, big, info)
+        PF.write(a.out, big, replace(info, note=NOTE if a.out.suffix.lower() in PF.NOTED else None, grown=info.grown * big.shape[1] / rgba.shape[1]))
     except (RetypeError, CropError, FolderError, PF.PicFileError, OSError) as error:
         print(f"letter: {error}")
         return 2

@@ -42,6 +42,7 @@ def far(a, b):
     return float(np.sqrt(np.mean((a - b)[4:-4, 4:-4] ** 2)))
 
 
+@pytest.mark.slow
 def test_closer_to_the_truth_than_one_frame():
     s, m = film(), done()
     t = truth(s)
@@ -52,6 +53,7 @@ def test_closer_to_the_truth_than_one_frame():
     assert .8 <= m.worth < 2                                             # レンズのぼけ .6 px では、8 倍にしても 1〜2 倍分しか写っていない
 
 
+@pytest.mark.slow
 def test_tracking_is_finer_than_a_pixel():
     s, m = film(), done()
     x, y, w, h = s.box
@@ -61,11 +63,13 @@ def test_tracking_is_finer_than_a_pixel():
         assert np.abs(np.stack(way(*q[:, :2].T), 1) - p[:, :2]).max() < .3
 
 
+@pytest.mark.slow
 def test_a_thing_that_stands_still_gains_no_detail():
     m = done(True)
     assert m.told["still"] and m.worth <= 1 and m.hold >= C.GENTLE
 
 
+@pytest.mark.slow
 def test_what_changed_its_shape_stays_as_in_the_chosen_frame():
     s = film()
     f = s.frames.copy()
@@ -97,6 +101,7 @@ def plain_car(shade):
     return np.stack(out), (55, 31, 45, 35), red
 
 
+@pytest.mark.slow
 def test_a_red_car_as_bright_as_the_road_does_not_turn_into_road():
     f, box, red = plain_car(lambda i: 1.)
     m = C.enlarge(getter(f), 8, box, K)
@@ -133,6 +138,7 @@ def test_the_road_is_not_mistaken_for_the_car_after_it_has_gone():
             assert abs(true[0] - 80) < 80 + w / 2                       # まるごと出て行ったあとのコマは、使わない
 
 
+@pytest.mark.slow
 def test_a_car_going_into_the_shade_keeps_the_brightness_of_the_chosen_frame():
     f, box, red = plain_car(lambda i: 1.12 - .015 * i)
     m = C.enlarge(getter(f), 8, box, K)
@@ -140,6 +146,7 @@ def test_a_car_going_into_the_shade_keeps_the_brightness_of_the_chosen_frame():
     assert np.abs(m.picture[inside].mean((0, 1)) - m.single[inside].mean((0, 1))).max() < 2
 
 
+@pytest.mark.slow
 def test_blurring_again_finds_a_planted_dot(monkeypatch):
     s, was = film(), C.Job.colour
     x, y = np.array(s.box[2:]) * K // 2 + C.ROOM * K
@@ -172,6 +179,7 @@ def test_back_is_the_exact_turn_of_go():
     assert np.allclose(L.go(np.ones_like(x)), 1, atol=1e-3)
 
 
+@pytest.mark.slow
 def test_finds_the_thing_that_moves():
     s = film()
     boxes = C.movers(getter(s.frames), len(s.frames), s.at)
@@ -206,6 +214,7 @@ def test_only_a_dark_picture_is_lifted():
     assert 1.4 * dark.mean() < b.mean() < 4 * dark.mean() and b.max() < 255
 
 
+@pytest.mark.slow
 def test_command(tmp_path, capsys):
     s = film()
     (tmp_path / "d").mkdir()
@@ -216,9 +225,10 @@ def test_command(tmp_path, capsys):
     said = capsys.readouterr().out
     assert "16 コマから" in said and "倍まで" in said and "元のコマと合った所" in said
     assert np.abs(np.float32(cv2.imread(str(tmp_path / "o.png")))[..., ::-1] - done().picture).max() < 1
-    assert (tmp_path / "o_1コマ.png").exists() and (tmp_path / "o_見やすい版.png").exists()
+    assert (tmp_path / "o_1コマ.png").exists() and (tmp_path / "o_描き直し_見やすい版.png").exists()
 
 
+@pytest.mark.slow
 def test_plain_words_when_it_cannot(tmp_path, capsys):
     s = film()
     w = cv2.VideoWriter(str(tmp_path / "a.avi"), cv2.VideoWriter_fourcc(*"FFV1"), 10, (320, 180))
@@ -231,3 +241,16 @@ def test_plain_words_when_it_cannot(tmp_path, capsys):
     assert main(["camera", str(tmp_path / "なし.mp4"), "-o", str(tmp_path / "o.png")]) == 2
     with pytest.raises(C.CameraError):
         C.enlarge(getter(s.frames), s.at, s.box, 9)
+
+
+def test_the_source_is_never_written_over(tmp_path, capsys):
+    (tmp_path / "d").mkdir()
+    for n in ("a.png", "b.png", "a_2.png", "a_3_1コマ.png"):
+        cv2.imwrite(str(tmp_path / "d" / n), np.zeros((40, 40, 3), np.uint8)) if n.isascii() else (tmp_path / "d" / n).write_bytes((tmp_path / "d" / "a.png").read_bytes())
+    was = {p: p.read_bytes() for p in (tmp_path / "d").iterdir()}
+    for out in ("a.png", "新しい.png", "../d/b.png"):
+        assert main(["camera", str(tmp_path / "d"), "-o", str(tmp_path / "d" / out)]) == 2
+        assert "-o" in capsys.readouterr().out
+    one = [str(p) for p in was]                                            # 絵を 1 枚ずつ渡した時：となりに書く絵や、2 個目・3 個目の物の絵とも、ぶつからない
+    assert main(["camera", *one, "-o", str(tmp_path / "d" / "a.png")]) == 2 and "同じです" in capsys.readouterr().out
+    assert {p: p.read_bytes() for p in (tmp_path / "d").iterdir()} == was

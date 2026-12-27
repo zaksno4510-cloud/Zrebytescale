@@ -1,21 +1,7 @@
 # 元：長編制作デスク v2.14 anime/reink.py（Apache-2.0、同じ作者）。要る所だけを写した。
-"""Re-ink: the drawn lines of a picture traced and drawn again with the brush, smooth and even — the clean-up
-pass an animator's tracer does. Wobbly, ragged, flickering edges of generated lines (fast motion in H3
-clips, the kind `stabilize` could not steady) are replaced by clean strokes along the same paths.
+"""線の芯をたどって、1 本ずつの点の列にする（`trace`）と、点の列をなめらかにする（`_smooth`）。
 
-1. The line art comes from `lines.strength` (darker than both sides, narrower than `widest`).
-2. Its one-pixel skeleton (`lines.thin`) is traced into strokes: from every end and every junction along
-   the skeleton until the next end or junction; closed loops too.
-3. Each stroke's path is smoothed (a moving average over `smooth` px, the ends kept), and its width (twice
-   the distance to the line's edge along the skeleton) is smoothed along it and capped by the median, so a
-   line does not swell where it touched a dark fill; free ends taper like a lifted pen.
-4. The strokes are drawn with the brush's polygon fill (crisp, anti-aliased) into a new line strength, and
-   the picture is repainted from the old line strength to the new one (`lines._paint`: line colour from the
-   nearest line, fill from the nearest fill), so only the lines change.
-
-For a video every frame is re-inked on its own (the same input gives the same strokes); `--keep` blends a
-share of the old lines back where wanted.
-"""
+元のファイル（清書）から写したのは、この 2 つと、その下請けだけ。引き直した線を描く所は、`strokes.py` と `inking.py` にある。"""
 from __future__ import annotations
 
 import cv2

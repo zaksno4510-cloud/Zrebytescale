@@ -4,13 +4,42 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "zrebytescale"
-description = "絵の拡大と直し。描き直し・複数枚の重ね・診断と見張り。AI は使わない。"
+description = "Image restoration, upscaling and multi-frame stacking without AI models or a GPU: illustrations and anime, photos, video, astronomy."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 dependencies = ["numpy>=2.0", "scipy>=1.13", "opencv-python-headless>=4.10", "Pillow>=10"]
 dynamic = ["version"]
+authors = [{ name = "Zrebytescale の作者" }]
+keywords = [
+  "image restoration", "super-resolution", "upscaling", "deblurring", "deconvolution", "denoising",
+  "multi-frame super-resolution", "image stacking", "astrophotography", "lucky imaging", "FITS",
+  "anime", "line art", "non-AI", "CPU", "画像復元", "アップスケール", "超解像", "天体写真",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Environment :: Web Environment",
+  "Intended Audience :: End Users/Desktop",
+  "Intended Audience :: Science/Research",
+  "Natural Language :: Japanese",
+  "Operating System :: Microsoft :: Windows",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Topic :: Multimedia :: Graphics",
+  "Topic :: Multimedia :: Video",
+  "Topic :: Scientific/Engineering :: Astronomy",
+  "Topic :: Scientific/Engineering :: Image Processing",
+]
+
+[project.urls]
+Homepage = "https://github.com/zaksno4510-cloud/Zrebytescale"
+Documentation = "https://github.com/zaksno4510-cloud/Zrebytescale/blob/main/README.md"
+"日本語の説明" = "https://github.com/zaksno4510-cloud/Zrebytescale/blob/main/README.ja.md"
+Benchmarks = "https://github.com/zaksno4510-cloud/Zrebytescale/blob/main/BENCHMARKS.md"
+Issues = "https://github.com/zaksno4510-cloud/Zrebytescale/issues"
 
 [project.optional-dependencies]
 test = ["pytest"]
@@ -29,3 +58,4 @@ version = {attr = "zrebytescale.__version__"}
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["slow: 1 つで 2 秒より長くかかる試験（速い物だけなら pytest -m \"not slow\"）"]

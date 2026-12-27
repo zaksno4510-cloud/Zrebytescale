@@ -45,6 +45,7 @@ def stacked(v, **k):
     return M.together(lambda i: v.frames[i][..., None], len(v.frames), **k)[0]
 
 
+@pytest.mark.slow
 def test_closer_to_the_truth_than_one_frame_or_the_stack():
     v = film()
     m = stacked(v, lens=0.)
@@ -53,6 +54,7 @@ def test_closer_to_the_truth_than_one_frame_or_the_stack():
     assert m.used == 120 and not m.left and 2 <= m.rough <= 6 and m.warp > .3
 
 
+@pytest.mark.slow
 def test_undoing_the_telescope_comes_closer_to_the_real_thing():
     v = film()
     air, both = (stacked(v, lens=k).picture[..., 0] for k in (0., 1.))
@@ -61,6 +63,7 @@ def test_undoing_the_telescope_comes_closer_to_the_real_thing():
     assert both.min() > sky - .003 and np.percentile(both, 99.9) < v.sharp.max() * 1.1
 
 
+@pytest.mark.slow
 def test_ringed_planet_gets_no_dark_halo():
     s = V.saturn(320, 512, 3)
     v = V.video(s, 100, 3., light=1500, seed=4, wide=2., nodes=4)
@@ -69,11 +72,13 @@ def test_ringed_planet_gets_no_dark_halo():
     assert both.min() > np.median(both[:10]) - .003
 
 
+@pytest.mark.slow
 def test_two_halves_tell_how_fine_the_detail_is_proven():
     good, few = (stacked(film(many=n)).agreed for n in (120, 16))
     assert 0 < few < good <= 1
 
 
+@pytest.mark.slow
 def test_blurring_the_result_again_finds_what_was_made_up():
     v = film()
     m, d = M.together(lambda i: v.frames[i][..., None], 120)
@@ -86,6 +91,7 @@ def test_blurring_the_result_again_finds_what_was_made_up():
     assert m.off_map[y, x] < 1 < off[y, x]
 
 
+@pytest.mark.slow
 def test_nothing_is_drawn_on_a_ball_without_marks():
     v = film(flat=True)
     a = stacked(v).picture[..., 0]
@@ -110,6 +116,7 @@ def test_strangers_are_left_out():
     assert set(m.left) == {5, 50} and m.used == 118
 
 
+@pytest.mark.slow
 def test_finer_grid_shows_what_coarse_pixels_hide():
     v = film(2.5, 160, 5)
     coarse = v.frames.reshape(160, 96, 2, 96, 2).mean((2, 4))
@@ -120,6 +127,7 @@ def test_finer_grid_shows_what_coarse_pixels_hide():
     assert lined(two, v.truth) < .95 * lined(cv2.resize(one, (192, 192), interpolation=cv2.INTER_CUBIC), v.truth)
 
 
+@pytest.mark.slow
 def test_colour_camera_and_prism():
     v = film()
     shifted = [np.roll(v.frames, k, 1) for k in (-1, 0, 2)]              # 赤は上へ 1、青は下へ 2
@@ -139,6 +147,7 @@ def ser(path, f, colour=0):
     path.write_bytes(b"LUCAM-RECORDER" + struct.pack("<7i", 0, colour, 0, w, h, 16, n) + b"\0" * 136 + f.astype("<u2").tobytes())
 
 
+@pytest.mark.slow
 def test_command_reads_ser_fits_avi_and_folders(tmp_path, capsys):
     v = film()
     f = np.uint16(np.clip(v.frames[:40] * 40000 + 1000, 0, 65535))
@@ -176,6 +185,7 @@ def test_film_goes_back_to_the_same_frame(tmp_path):
         skyfile.opened(tmp_path / "a.avi")                               # sky では動画を受け取らない
 
 
+@pytest.mark.slow
 def test_plain_words_when_it_cannot(tmp_path, capsys):
     v = film()
     ser(tmp_path / "a.ser", np.uint16(v.frames[:5] * 1000))
@@ -191,6 +201,7 @@ def test_optics():
     assert abs(moonrun.optics(20, 5.5, 550) - .5) < 1e-9
 
 
+@pytest.mark.slow
 def test_planet_in_a_wide_dark_sky_is_followed():
     v = film()
     r = np.random.default_rng(2)

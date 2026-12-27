@@ -160,7 +160,7 @@ class WiredTest(unittest.TestCase):
 
 class DrawBiggerThenShrinkTest(unittest.TestCase):
     """12-13 ユーザー「倍率の2倍くらいにして縮小するようになれば綺麗になる？」: drawn at twice the size and made small (the
-    trial: rine's face at 12x made 6x had smoother strands and eyes than drawn at 6x)."""
+    trial: a face at 12x made 6x had smoother strands and eyes than drawn at 6x)."""
 
     def test_twice_the_size_unless_too_many_pixels(self):
         from zrebytescale.draw import enlarge_set as E

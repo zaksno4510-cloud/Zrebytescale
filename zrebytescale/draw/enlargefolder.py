@@ -41,7 +41,7 @@ from ..room import free as _free
 from . import picfile as PF
 
 RECORD = "_拡大の記録.json"
-VERSION = 11               # 11: what moves in a film is followed and drawn from one frame; 8: frames of a compressed film are trusted less beside lines; 7: deep grey pictures keep their brightness, colours of a JPEG are written whole; 6: kirei reads the blur in three ways, kukkiri; 5: numbered pictures are frames of one film; 4: kirei tells coloured detail from blots; 3: auto and the diagnosis; 2: a veil keeps its thinness (drawing.outline_up); what an older one made is made again
+VERSION = 12               # 11: what moves in a film is followed and drawn from one frame; 8: frames of a compressed film are trusted less beside lines; 7: deep grey pictures keep their brightness, colours of a JPEG are written whole; 6: kirei reads the blur in three ways, kukkiri; 5: numbered pictures are frames of one film; 4: kirei tells coloured detail from blots; 3: auto and the diagnosis; 2: a veil keeps its thinness (drawing.outline_up); what an older one made is made again
 METHODS = ("auto", "kirei", "kukkiri", "split", "mend", "layers", "drawn")
 REDRAWN = ("kirei", "kukkiri")       # 傷みを自分で読んで、絵ぜんたいを描き上げる方法
 BOKEH = ("直す", "残す")
@@ -309,8 +309,8 @@ def _put(src, dst, rgba, big, info) -> dict:
     if Path(src).suffix.lower() == Path(dst).suffix.lower() and big.shape == rgba.shape and np.array_equal(big, rgba):
         PF.copy(src, dst)
         return {"same_file": True}
-    PF.write(dst, big, info)
-    return {}
+    PF.write(dst, big, replace(info, grown=info.grown * big.shape[1] / rgba.shape[1]))
+    return {"again": True} if info.grown > 1 and big.shape[1] > rgba.shape[1] else {}
 
 
 def _said(rgba, big, info, dst, told: dict, t0: float) -> dict:
@@ -548,6 +548,8 @@ def run_cli(args) -> int:
         print(f"はっきりした絵から借りた絵 {len(got['rows']) - len(none)} 枚" + ("。同じ物と確かめられず、借りなかった絵：" + "、".join(none[:12]) + (f" ほか {len(none) - 12} 枚" if len(none) > 12 else "") if none else ""))
     if any(r.get("deep") for r in got["rows"]):
         print("8 bit より深い絵がありました。8 bit にして書いています")
+    if again := sum(1 for r in got["rows"] if r.get("again")):
+        print(f"もう大きくしてある絵が {again} 枚ありました。元の絵から一度に大きくする方が、きれいです")
     if got["look"]:
         print("元と比べて変わりの大きい絵（目で確かめる）：" + "、".join(f"{r['name']}（{r['db']} dB）" for r in got["look"][:12]))
     if got["failed"]:

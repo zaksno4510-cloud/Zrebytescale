@@ -12,7 +12,8 @@ import numpy as np
 from . import __version__
 from . import skyfile as F
 from .frames import _order
-from .sky import SkyError, stack
+from .sky import stack
+from .skyread import SkyError
 
 OUT = (*F.FITS, ".tif", ".tiff", ".png")
 CARDS = ("OBJECT", "FILTER", "DATE-OBS", "EXPTIME", "TELESCOP", "INSTRUME", "BUNIT", "RADESYS", "EQUINOX", "CTYPE1", "CTYPE2", "CRVAL1", "CRVAL2", "CUNIT1", "CUNIT2", "LONPOLE", "LATPOLE")

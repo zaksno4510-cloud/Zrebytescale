@@ -1,24 +1,7 @@
 # 元：長編制作デスク v2.14 anime/tweensketch.py（Apache-2.0、同じ作者）。要る所だけを写した。
-"""In-betweens drawn in black and white, the key's lines and tones carried whole, then coloured back
-(白黒で線の中割り・色を塗り戻す, 2026-12-09; from the runner test of 2026-12-05, 走行全身_線画中割り修正比較).
+"""絵の線の太さと色を読む（`line_look`）と、外枠に線の無い所へ線を引く（`frame`）。
 
-The user (2026-12-09), on the 12-05 runner sheet: 「めちゃくちゃ綺麗」 — while the judge had scored the coloured line
-in-between (tween-fix "lines") worst of all. Why it reads clean:
-
-  grey      each key becomes a picture of its own line strength (lines.strength: dark and narrow against what lies
-            round it), black where the line is strong, white where none; the figure's alpha is kept. Nothing is
-            traced or thrown away: hair strands, the face, folds and shade stay as pencil tones.
-  tween     the grey keys go through the line in-between (linetween.line_tween): their strokes are carried to the
-            in-between's bones on the mesh, paired between the keys and drawn once, crisp; the tones follow them.
-            A line is never seen twice, and a slip of a tone reads as shading, not as a hole or a ghost.
-  near      where the forecast says the mesh breaks (tweenrisk 危ない: folds, crossing limbs), the two keys are not
-            mixed: the nearer key alone is moved to the bones (as tween-fix "one").
-  colour    the coloured in-between made the same way (the same strokes and bones on the coloured keys) gives the
-            colours; it is cut to the grey one's figure, a pixel the colour misses takes the nearest colour, and the
-            strong lines of the grey one are laid over it (darker than LINE).
-
-    python -m anime tween-sketch <cut.json> -o <folder> [--actor id] [--frames 4,5,10] [--video]
-"""
+元のファイル（白黒の中割り）から写したのは、この 2 つだけ。中割りそのものは、このソフトには入っていない。"""
 from __future__ import annotations
 
 import cv2

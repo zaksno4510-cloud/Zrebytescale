@@ -319,6 +319,9 @@ def stack(frames: list, k: int = 2, at: int = 0, draw=None, noise: float | None 
 
 def redraw(k: int, method: str = "split"):
     """stack の draw に渡す、1 枚からの拡大の関数。method：split（描き直しだけ。雑音の残る絵で強い）か auto（混ぜ具合を絵ごとに決める）"""
+    if method not in ("split", "auto"):
+        raise ValueError(f"method は split か auto です：{method}")
+
     def draw(a: np.ndarray) -> np.ndarray:
         from .auto import enlarge
         from .draw.enlarge_set import shrink

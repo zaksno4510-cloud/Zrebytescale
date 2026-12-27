@@ -104,6 +104,7 @@ def test_thin_lines_are_dark_again(big, blurred):
     assert low(X) < low(plain) - 15 and abs(low(X) - low(T)) < 20                                    # 薄すぎても、黒すぎてもいけない
 
 
+@pytest.mark.slow
 def test_bled_colours_come_back_to_the_lines(big):
     f, T = spoiled(big, .5, 2.2, .5), np.float32(made(big, 2))
     X, told = KR.enlarge(rgba(f), (224, 224))
@@ -145,6 +146,7 @@ def test_stretched_picture_is_found_out(big, how):
     assert told["stretched"] == 2 and X.shape == (448, 448, 4)
 
 
+@pytest.mark.slow
 def test_heavy_blur_is_solved_on_a_smaller_picture(big):
     from zrebytescale.draw.enlargefolder import decide
     assert KR.decide(rgba(spoiled(big, .8, noise=1.))).wide == 1
@@ -160,6 +162,7 @@ def test_heavy_blur_is_solved_on_a_smaller_picture(big):
     assert db(X, true, edge) > max(db(plain, true, edge) + .2, db(near, true, edge) + .8)
 
 
+@pytest.mark.slow
 def test_tiles_leave_no_seams(big, monkeypatch):
     f = rgba(spoiled(big, .7))
     one = KR.enlarge(f, (224, 224), text=False)[0]
@@ -168,6 +171,7 @@ def test_tiles_leave_no_seams(big, monkeypatch):
     assert np.abs(one.astype(int) - many).mean() < .25 and np.quantile(np.abs(one.astype(int) - many), .999) <= 6
 
 
+@pytest.mark.slow
 def test_threads_do_not_change_the_picture(big):
     f = rgba(spoiled(big, .7))
     assert np.array_equal(KR.enlarge(f, (224, 224), threads=1)[0], KR.enlarge(f, (224, 224), threads=4)[0])
@@ -216,6 +220,7 @@ def text_scene(side=132, high=11):
     return a
 
 
+@pytest.mark.slow
 def test_small_lettering_is_found_and_helped():
     page = text_scene()
     f, T = spoiled(page, .9), made(page, 4)
@@ -245,6 +250,7 @@ def test_lines_keep_the_ink(big):
 
 # ---- 命令から
 
+@pytest.mark.slow
 def test_folder_and_crop(tmp_path, big, capsys):
     f = spoiled(big, .8)
     cv2.imwrite(str(tmp_path / "a.png"), f[..., ::-1])
@@ -326,6 +332,7 @@ def test_blots_are_told_from_fine_coloured_detail(big):
     assert 2.5 < CL.read(_blotted(np.float32(small), 5)).blots < 10
 
 
+@pytest.mark.slow
 def test_half_sized_colour_of_a_film_leaves_no_stripes(big):
     """動画の色は半分の細かさで、2×2 px ずつ同じ値のまま渡される。その段々を、くっきりさせない"""
     a = spoiled(big, .8)
@@ -345,6 +352,7 @@ def test_half_sized_colour_of_a_film_leaves_no_stripes(big):
     assert how["paired"] and colour(out)[0] < .9 * colour(plain)[0] and colour(out)[0] < .65 * colour(raw)[0] and colour(out)[1] < .85 * colour(raw)[1]
 
 
+@pytest.mark.slow
 def test_errors_of_a_compressed_film_are_not_sharpened(big):
     """圧縮は、線や縁のそばの値を狂わせる。それを絵の情報と信じて鋭くすると、白いふちやざらつきになる"""
     a = cv2.imdecode(cv2.imencode(".png", spoiled(big, .8))[1], 1)
@@ -376,6 +384,7 @@ def test_thin_lines_do_not_pass_for_sharp_edges(draw):
     assert CL.read(spoiled(draw(), 0)).blur < .25 and .48 <= CL.read(spoiled(draw(), .6)).blur <= .68
 
 
+@pytest.mark.slow
 def test_a_sharp_drawing_grows_and_grows_again_without_wearing_down():
     """ぼけの無い絵：一度に 4 倍しても、2 倍を 2 回重ねても、補間よりずっと答えに近いまま"""
     big = scene(80)

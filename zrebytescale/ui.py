@@ -37,12 +37,29 @@ SKY = F.FITS + (".ser",)
 KINDS = {"finish": PICTURE, "camera": F.FILM + PICTURE, "stack": tuple(dict.fromkeys(PICTURE + SKY + F.FILM))}
 SHOWN = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".bmp": "image/bmp"}      # そのまま画面に出せる物
 METHODS = {"auto": "標準", "kirei": "イラスト補正", "kukkiri": "輪郭強調"}
-NAMES = (("一番よい1コマ", "最良フレーム"), ("見やすい版", "視認性強調"), ("合わない所", "不一致マップ"), ("重ねただけ", "合成のみ"), ("写真ごと", "画像別情報"), ("見る用", "表示用"), ("1コマ", "処理前"), ("_星.csv", "_恒星一覧.csv"))   # 命令の書く名前 → 画面での名前
+NAMES = (("一番よい1コマ", "最良フレーム"), ("描き直し_見やすい版", "視認性強調_描き直し"), ("合わない所", "不一致マップ"), ("重ねただけ", "合成のみ"), ("写真ごと", "画像別情報"), ("見る用", "表示用"), ("1コマ", "処理前"), ("_星.csv", "_恒星一覧.csv"))   # 命令の書く名前 → 画面での名前
 WORDS = NAMES + (                                                       # 命令の説明 → 画面での言い方
     (r"^(.*)　枠 ([\d,]+)　(\d+) コマから　レンズのぼけ ([\d.]+) px　雑音 ([\d.]+)", r"対象範囲：\2　使用フレーム：\3　推定ぼけ量：\4 px　ノイズ量：\5"),
     (r"^\s*写っている細かさは、コマの画素のおよそ ([\d.]+) 倍まで。", r"有効解像度：処理前の約 \1 倍。"),
     (r"新しい細かさは増えていません（雑音・ぼけ・圧縮の荒れを直しました）", "解像度の向上は見込めませんが、ノイズ・ぼけ・圧縮劣化を補正しました"),
     (r"倍に広げても、それより細かい物は見えません", "倍に拡大しても、これより細かい情報は得られません"),
+    (r"この物はほとんど動いていないので、.*$", "対象物の動きが小さいため、解像度は向上しませんでした（ノイズとぼけは補正しました）"),
+    (r"^\s*直せなかった物　枠 ([\d,]+)：", r"処理できなかった対象物（範囲：\1）："),
+    (r"動く物が見つかりません。.*$", "動いている対象物が見つかりませんでした。「対象物を指定」で囲んでから実行してください"),
+    (r"動く物は見つかりましたが、どれも追えませんでした：.*$", "動いている対象物は見つかりましたが、前後のフレームで追跡できませんでした。別のフレームを選ぶか、「対象物を指定」で囲んでください"),
+    (r"(?:物を追えた|同じ物を写した)コマが 4 コマありません.*$", "対象物を追跡できたフレームが足りません（4 フレーム以上必要です）。対象物の範囲を囲み直すか、別のフレームを選んでください"),
+    (r"枠が画面（(.*?)）からはみ出ているか、小さすぎます.*$", "指定した範囲が小さすぎるか、画面の外に出ています（縦横 12 px 以上で指定してください）"),
+    (r"^(?:camera: )?4 コマ以上いります$", "4 フレーム以上の映像が必要です"), (r"8 コマ以上いります（.*?）", "8 フレーム以上必要です。数百フレームあると、よりきれいに仕上がります"),
+    (r"同じ物が写ったコマが、8 コマありません", "同じ天体が写ったフレームが足りません（8 フレーム以上必要です）"),
+    (r"絵の大きさが揃っていません|^(?:sky: )?(\d+) 枚目の大きさが、1 枚目と違います", "画像の大きさがそろっていません。同じ大きさの画像だけを選んでください"),
+    (r"大きさか色の数が、ほか(?:の写真)?と違います.*$", "ほかの画像と、大きさまたはカラー／モノクロの種類が異なります。一覧のチェックを外してから実行してください"),
+    (r"(?:基準の写真（.*?）に、)?星が 3 つ以上見つかりません.*$", "星が 3 つ以上見つかりませんでした。月・惑星・太陽を撮影した場合は、対象の種類で「天体（月・惑星・太陽）」を選んでください"),
+    (r"(\d+) 枚のうち (\d+) 枚で、星の並びが基準の写真（.*?）と合いません。.*$", r"\1 枚のうち \2 枚は、星の並びが一致しませんでした。同じ場所を撮影した画像か、星がはっきり写っているかをご確認ください"),
+    (r"つないだ空が大きすぎて、メモリに入りません（.*?）。.*$", "出力画像が大きすぎて、メモリが足りません。出力サイズを小さくするか、画像の枚数を減らしてください"),
+    (r"重ねるには、(?:絵|写真)が 2 枚以上要ります.*$", "合成には、画像が 2 枚以上必要です"), (r"透明な所のある絵は、まだ重ねられません.*$", "透明な部分のある画像は合成できません"),
+    (r"はっきりした絵から借りた所：", "参照画像から補った範囲："), (r"渡された、はっきりした絵とは、.*$", "参照画像と同じ被写体であることを確認できなかったため、参照画像は使用していません"),
+    (r"（同じ物が写っていない）", "（対象が写っていないため）"),
+    (r"^参考の絵です。.*$", ""), (r"^もう大きくしてある絵(?:が \d+ 枚ありました|です)。.*$", "拡大済みの画像が含まれています。元の画像から拡大すると、よりきれいに仕上がります"),
     (r"^\s*人が見るための、.*$", ""), (r"^\d+ コマ目（全.*$", ""),
     (r"直したのは枠の (\d+) %。残りは、.*$", r"補正範囲：対象範囲の \1 %（動きや形状の異なる部分は、処理前の画像を維持）"),
     (r"もう一度ぼかして、元の(?:コマ|重ね)と合った所：([\d.]+) %.*$", r"元データとの整合率：\1 %"),
@@ -63,6 +80,8 @@ MARK = "\x01"              # 命令の、途中の知らせ（結果と分ける
 MOST = 3000                # 一度に足せる絵の数
 TELL = 1 << 20             # 指示の大きさの上限（バイト）
 WIDE = 3840, 2160
+BIG = 1 << 30              # 画面から送れる絵 1 枚の、大きさの上限（バイト）。動画と FITS は、空き容量まで
+SPARE = 2 << 30            # 受け取った後も、残しておく空き容量（バイト）
 
 
 class UiError(ValueError):
@@ -78,6 +97,7 @@ class Item:
     size: tuple = (0, 0)
     many: int = 1
     note: str = ""
+    grown: float = 1.                                                    # このソフトで、もう何倍に大きくしてあるか
     many_files: bool = False                                             # 連番のフォルダ（camera）
 
 
@@ -212,6 +232,15 @@ class Desk:
             return f"{head}{self.count}"
 
     # ── 絵を足す ─────────────────────────────────────
+    def room_for(self, name: str, long: int) -> None:
+        """受け取ってよい大きさか（中身を受け取る前に見る）"""
+        if long <= 0:
+            raise UiError(f"{safe(name)}：ファイルが空です")
+        if Path(name).suffix.lower() in PICTURE and long > BIG:
+            raise UiError(f"{safe(name)}：画像のサイズが上限（{BIG >> 30} GB）を超えています")
+        if long > shutil.disk_usage(self.work).free - SPARE:
+            raise UiError(f"{safe(name)}：空き容量が足りません。「パスを指定」を使うと、コピーせずに読み込めます")
+
     def place(self, tab: str, group: str, name: str) -> Path:
         """画面から送られた絵の、置き場"""
         if tab not in KINDS:
@@ -228,7 +257,7 @@ class Desk:
             to.touch()
         return to
 
-    def add(self, tab: str, path: Path) -> list[str]:
+    def add(self, tab: str, path: Path, missed: list | None = None) -> list[str]:
         """計算機の中の絵・動画・フォルダを、一覧に入れる"""
         path = Path(path).expanduser()
         if tab not in KINDS:
@@ -245,7 +274,17 @@ class Desk:
                 return [self._in(tab, path, True)] if len(shots) >= 4 else [self._in(tab, f) for f in files if f.suffix.lower() in F.FILM]
             if len(files) > MOST:
                 raise UiError(f"ファイル数が上限を超えています（{len(files)} 件。一度に {MOST} 件まで）")
-            return [self._in(tab, f) for f in files]
+            got, bad = [], []
+            for f in files:                                              # 壊れた絵が混ざっていても、ほかの絵は受け取る
+                try:
+                    got.append(self._in(tab, f))
+                except UiError as error:
+                    bad.append(str(error))
+            if not got:
+                raise UiError("\n".join(bad[:3]))
+            if missed is not None:
+                missed += bad
+            return got
         if path.suffix.lower() not in KINDS[tab]:
             raise UiError(f"{path.name}：対応していないファイル形式です")
         if tab == "camera" and path.suffix.lower() in PICTURE:            # 連番の絵は、フォルダで 1 つの動画とみなす
@@ -272,9 +311,12 @@ class Desk:
             else:
                 from PIL import Image
                 with Image.open(path) as im:
-                    i.size = im.size
+                    i.size, i.grown = im.size, PF.grown(im)
         except (F.SkyFileError, PF.PicFileError, OSError, ValueError) as error:
-            raise UiError(f"{path.name}：ファイルを読み込めません（{error}）") from None
+            why = "ファイルを開く権限がありません" if isinstance(error, PermissionError) else "ファイルを読み込めません。壊れているか、対応していない形式です"
+            if isinstance(error, (F.SkyFileError, PF.PicFileError)):
+                why = "ファイルを読み込めません（" + formal(str(error).removeprefix(path.name + "：")) + "）"
+            raise UiError(f"{path.name}：{why}") from None
         with self.lock:
             self.items[i.id] = i
         return i.id
@@ -521,7 +563,14 @@ class Desk:
                 job.state = "エラー"
                 job.said = job.said or job.logs[-6:] or [f"処理が異常終了しました（{code}）"]
                 return
+            if code and not job.into:                                    # 途中で終わった仕事の絵は、出来上がりとして残さない
+                job.state = "エラー"
+                job.said.append(f"処理が途中で終了したため、出力は保存していません（{code}）")
+                return
             self._keep(job, files)
+            if code:                                                     # まとめて処理：できた絵は 1 枚ずつ完成しているので残し、できなかった物があることを知らせる
+                job.state = "一部完了"
+                return
             job.done, job.state = job.total, "完了"
 
     @staticmethod
@@ -563,7 +612,7 @@ class Desk:
     def state(self) -> dict:
         with self.lock:
             return {"version": __version__, "out": str(self.out),
-                    "items": [{"id": i.id, "tab": i.tab, "name": i.name, "w": i.size[0], "h": i.size[1], "many": i.many, "film": i.path.suffix.lower() in SKY + F.FILM} for i in self.items.values()],
+                    "items": [{"id": i.id, "tab": i.tab, "name": i.name, "w": i.size[0], "h": i.size[1], "many": i.many, "grown": i.grown > 1, "film": i.path.suffix.lower() in SKY + F.FILM} for i in self.items.values()],
                     "jobs": [{"id": j.id, "tab": j.tab, "items": j.items, "title": j.title, "state": j.state, "done": j.done, "total": j.total, "now": j.now, "said": [t for t in map(formal, j.said) if t][-12:], "box": j.box, "at": j.at, "base": j.base, "wide": j.wide, "into": j.into,
                               "made": [{"name": m[0], "of": m[2]} for m in j.made], "seconds": j.took or (round(time.monotonic() - j.began, 1) if j.began else 0)} for j in self.jobs.values()]}
 
@@ -693,6 +742,7 @@ def served(desk: Desk, port: int = 0) -> tuple[ThreadingHTTPServer, str]:
             long = int(self.headers.get("Content-Length") or 0)
             if path == "/api/up":
                 try:
+                    desk.room_for(q["name"], long)
                     to = desk.place(q["tab"], q.get("g", ""), q["name"])
                 except UiError:
                     self.close_connection = True                          # 中身は受け取らない
@@ -716,7 +766,8 @@ def served(desk: Desk, port: int = 0) -> tuple[ThreadingHTTPServer, str]:
                 raise UiError("要求のサイズが上限を超えています")
             a = json.loads(self.rfile.read(long) or b"{}")
             if path == "/api/path":
-                self.say({"ids": desk.add(a["tab"], Path(str(a["path"]).strip().strip('"')))})
+                missed = []
+                self.say({"ids": desk.add(a["tab"], Path(str(a["path"]).strip().strip('"')), missed), "missed": missed})
             elif path == "/api/run":
                 self.say({"job": desk.ask(a)})
             elif path == "/api/stop":

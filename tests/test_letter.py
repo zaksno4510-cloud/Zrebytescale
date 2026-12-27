@@ -46,6 +46,7 @@ def box_around(pic, more=2):
     return max(x.min() - more, 0), max(y.min() - more, 0), int(np.ptp(x)) + 1 + 2 * more, int(np.ptp(y)) + 1 + 2 * more
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("which", [0, 1, 2])
 def test_font_size_place_and_colour_are_found(fonts, which):
     pic, true = page(fonts[which], TEXT, turn=.02 * which)
@@ -58,6 +59,7 @@ def test_font_size_place_and_colour_are_found(fonts, which):
     assert np.abs(got.paper - (244, 240, 232)).max() < 4
 
 
+@pytest.mark.slow
 def test_a_wrong_text_is_told(fonts):
     pic, _ = page(fonts[0], TEXT)
     box = box_around(pic)
@@ -65,6 +67,7 @@ def test_a_wrong_text_is_told(fonts):
     assert right > RT.SURE > wrong
 
 
+@pytest.mark.slow
 def test_upright_lines_and_several_lines(fonts):
     f = fonts[0]
     pic, _ = page(f, "RAIN", 12., (50., 6.), tall=True, side=(80, 70))
@@ -88,6 +91,7 @@ def test_only_the_letters_change(fonts):
     assert np.abs(out[s][..., :3] - T[s]).mean() < .5 * np.abs(pic[s] - T[s]).mean()      # ぼける前の字に近づく
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("k", [1, 3])
 @pytest.mark.parametrize("ink", [(36, 30, 44), (250, 250, 250), (210, 60, 40)])
 def test_letters_on_a_clear_cel(fonts, ink, k):
@@ -103,6 +107,7 @@ def test_letters_on_a_clear_cel(fonts, ink, k):
     assert full.any() and np.abs(out[full][:, :3].mean(0) - ink).max() < 12 and out[:6 * k, :, 3].max() < 8
 
 
+@pytest.mark.slow
 def test_letter_from_the_command(tmp_path, fonts, capsys):
     pic, true = page(fonts[1], TEXT)
     src, out = tmp_path / "a.png", tmp_path / "out" / "b.png"

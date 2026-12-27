@@ -1,15 +1,7 @@
 # 元：長編制作デスク v2.14 anime/colourratio.py（Apache-2.0、同じ作者）。要る所だけを写した。
 """How much of each colour is where: measured, not changed (色の割合の測定 段階 1, plan 2-1, 2026-12-02).
 
-    python -m anime colour-ratio measure <picture> [--palette pal.json] [--box x0,y0,x1,y1] [-o report.json]
-    python -m anime colour-ratio compare <original> <other> [--palette pal.json] [--box …] [--other-box …]
-                                  [-o report.json] [--mask marks.png]
-    python -m anime colour-ratio parts <original> [<other>] [--parts parts.json]    (inside each part: partratio.py)
-    python -m anime colour-ratio watch <original> [<other>] (--colour #rrggbb | --pick x,y)   (colourwatch.py)
-    python -m anime colour-ratio lines <A> <B> [--end C]      (where every line went: linemove.py)
-    python -m anime colour-ratio bones <A> <B> --parts a.json (colours along bone and outline: bonecolour.py)
-    python -m anime colour-ratio predict <A> <C> --parts a.json (lines between two keys: linepredict.py)
-    python -m anime colour-ratio repair <original> <enlarged> -o fixed.png [--sources lanczos,layers,drawn]
+`compare` and `repair` are used by splitup to check an enlargement and to put back what went wrong.
 
 The question an enlargement (or an in-between, or a redrawing) leaves: is every colour still where it belongs, in
 the same amount, in the same pieces? A picture looked at as a whole hides a colour that moved from one side to the
@@ -33,7 +25,7 @@ each picture is described in shares of its own size, so a picture twice or four 
                            by more than CELL
                  split     more pieces than the original had (an area broken)
                  lost      a colour of the original almost gone (under LOST of its share)
-               and the places (--mask: the original with the differing pixels marked), as boxes with from → to
+               and the places, as boxes with from → to
                colours. Nothing is repaired here and no picture is changed; the same inputs give the same report.
 
 repair (2-2): only the places that differ are put back, from the original's own structure. The original is enlarged
