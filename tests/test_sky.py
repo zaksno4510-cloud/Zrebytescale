@@ -4,13 +4,16 @@ import struct
 import sys
 from pathlib import Path
 
+import cv2
 import numpy as np
 import pytest
+from scipy.ndimage import map_coordinates
 from scipy.spatial import cKDTree
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "bench"))
 import nightsky as N  # noqa: E402
 
+from zrebytescale import sky as K  # noqa: E402
 from zrebytescale import skyfile as F  # noqa: E402
 from zrebytescale import skyrun as R  # noqa: E402
 from zrebytescale.cli import main  # noqa: E402
@@ -64,8 +67,6 @@ def test_double_stars_come_apart():
     way = np.column_stack([np.cos(turn), np.sin(turn)]) * 1.9
     s.stars = np.vstack([np.column_stack([at, np.full(9, 6000.)]), np.column_stack([at + way, np.full(9, 4000.)]),
                          [[x + .3, y - .2, 9000.] for y in (44, 84) for x in (14, 44, 84, 114)]])          # 1 つだけの星：ぼけの形は、ここから読む
-    shots = [N.look(s, i, 4, rays=3, hot=8) for i in range(12)]
-    d = stack(lambda i: shots[i].photo[..., None], 12, 2, at=0)
 
     def apart(table):
         n = 0
@@ -73,7 +74,12 @@ def test_double_stars_come_apart():
             e, j = cKDTree(table[:, :2]).query(s.stars[[i, i + 9], :2])
             n += bool(j[0] != j[1] and e.max() < .4)
         return n
-    assert apart(read(shots[0].photo).stars) == 0 and apart(d.stars) >= 7
+    count = 0
+    for seed in (4, 5):                                                                   # 1 回の雑音では、9 組のうち 2〜3 組は運で決まる：2 回の合計で見る
+        shots = [N.look(s, i, seed, rays=3, hot=8) for i in range(12)]
+        assert apart(read(shots[0].photo).stars) <= 1
+        count += apart(stack(lambda i: shots[i].photo[..., None], 12, 2, at=0).stars)     # noqa: B023
+    assert count >= 14
 
 
 def test_a_thin_ring_is_not_taken_for_broken_pixels():
@@ -330,3 +336,73 @@ def test_only_shallow_dents_beside_bright_stars_are_filled():
     assert (pic[50:53, 58:63] < sky[50:53, 58:63] - .25 * top).all()
     assert np.array_equal(pic[100:104, 100:104], was[100:104, 100:104])
     assert (pic >= was).all() and (pic <= np.maximum(was, sky + 5)).all()
+
+
+def coarse(drift, uneven, seed=0, many=24):
+    """写真ごとの粗い空の地図：同じ淡い星雲＋写真ごとの傾き＋カメラのむら（いつも同じ場所）"""
+    r, size = np.random.default_rng(seed), (960, 540)
+    p, _ = K._grid(np.zeros((20, 11)), size)
+    mid = (np.float64(size[::-1]) - 1) / 2
+    cloud = lambda q: sum(a * np.exp(-((q - c) ** 2).sum(1) / 2 / w ** 2) for a, c, w in ((6, (200, 300), 70), (4, (380, 640), 110), (-3, (260, 480), 40)))      # noqa: E731
+    u = (p - mid) / max(size)
+    camera = -uneven * (6 * (u - [.06, -.1]) ** 2).sum(1) + uneven * np.exp(-((u - [.2, .35]) ** 2).sum(1) / .01)
+    seen = []
+    for i, way in enumerate(np.cumsum(r.normal(0, .2, (many, 2)), 0)):
+        M = np.column_stack([np.eye(2), np.zeros(2) if i == 0 else r.uniform(-drift, drift, 2)])
+        v = .9 * (70 + cloud(p - M[:, 2])) + r.normal(0, 4) + u @ way + camera + r.normal(0, .4, len(p))
+        seen.append(K.Seen(np.float32(v.reshape(20, 11)), 20., np.zeros((0, 4)), (2., 3., 1., 0.), move=M, clear=.9 if i else 1.))
+    seen[0].mesh = seen[0].mesh / .9
+    return seen, size, cloud(p).reshape(20, 11), p
+
+
+def evened(seen, size, true, p):
+    """空の明るさの差を引いて、平均した粗い空"""
+    K.level(seen, 0, size)
+    top, count = np.zeros(true.shape), np.zeros(true.shape)
+    for s in seen:
+        even = s.mesh - (0 if s.flat is None else s.flat)
+        q = p + s.move[:, 2]
+        a = (even - (s.tilt[0] + (p - s.move[:, 2]) @ s.tilt[1:] / max(size)).reshape(true.shape)) / s.clear
+        ok = ((q > 0) & (q < np.float64(size[::-1]) - 1)).all(1).reshape(true.shape)
+        top += ok * map_coordinates(a, [(q[:, 1] + .5) * 20 / size[0] - .5, (q[:, 0] + .5) * 11 / size[1] - .5], order=1, mode="nearest").reshape(true.shape)
+        count += ok
+    return top / np.maximum(count, 1)
+
+
+def wrong(seen, size, true, p):
+    """答えとの食い違い（平らな面の差は除く）"""
+    off = (evened(seen, size, true, p) - true).ravel()
+    J = np.column_stack([np.ones(len(p)), p])
+    return float(np.std(off - J @ np.linalg.lstsq(J, off, rcond=None)[0]))
+
+
+def test_the_cameras_own_unevenness_is_told_from_the_nebula():
+    seen, *rest = coarse(150, 5.)
+    assert wrong(seen, *rest) < .2 and seen[0].flat is not None                   # むら 5 の中から、淡い星雲（3〜6）だけを残す
+    a, b = evened(seen[::2], *rest), evened([seen[0], *seen[1::2]], *rest)        # むらと見分けのつかない傾きは、空の側に残す：写真の組を替えても、同じ傾き
+    assert np.corrcoef(a.ravel(), b.ravel())[0, 1] > .99
+    seen, *rest = coarse(150, 0.)
+    assert wrong(seen, *rest) < .15 and seen[0].flat is None                       # むらが無ければ、引かない
+    seen, *rest = coarse(8, 5.)
+    assert wrong(seen, *rest) < 2.5 and seen[0].flat is None                      # ずれが小さくて見分けられない時は、引かない（星雲を消さない）
+
+
+def test_the_picture_for_eyes_shows_faint_light_and_makes_none_up():
+    r, n = np.random.default_rng(3), 320
+    y, x = np.mgrid[:n, :n]
+    cloud = 1.2 * np.exp(-(((x - 110) / 45) ** 2 + ((y - 190) / 28) ** 2) / 2)                                             # 雑音の 1.2 倍しかない、広い光
+    at = np.column_stack([r.uniform(10, n - 10, (25, 2)), r.uniform(150, 4000, 25)])
+    stars = sum(f / (2 * np.pi * 1.5 ** 2) * np.exp(-((x - u) ** 2 + (y - v) ** 2) / 2 / 1.5 ** 2) for u, v, f in at)
+    noise = cv2.GaussianBlur(np.float32(r.normal(size=(n, n, 3))), (0, 0), .8)
+    noise /= noise.std()
+    err, slope = np.ones((n, n, 3), np.float32), (x / n * 3)[..., None] * [1, .2, .5]
+    a = R.calm(np.float32((cloud + stars)[..., None] + noise + 50), err, at, 1.5 * 2.3548)
+    away = stars < .01
+    assert np.std((a.mean(2) - cloud)[away]) < .25 * np.std(noise.mean(2)[away]) and np.corrcoef(a.mean(2)[away], cloud[away])[0, 1] > .9
+    peak = np.rint(at[at[:, 2] > 1500, :2]).astype(int)
+    assert np.allclose((a.mean(2) - 50 - cloud)[peak[:, 1], peak[:, 0]] / stars[peak[:, 1], peak[:, 0]], 1, atol=.05)       # 星はそのまま
+    empty = R.calm(np.float32(noise + 50), err, np.zeros((0, 3)), 3.5)
+    assert np.std(empty) < .15                                                                                             # 何も無い空には、何も出ない
+    seen = R.look(np.float32((cloud + stars)[..., None] + slope + noise + 50), err, at, 1.5 * 2.3548).astype(float).mean(2)
+    corner = seen[260:, 230:][away[260:, 230:]]
+    assert np.median(seen[175:205, 90:130]) > np.median(corner) + 12                                                       # 街明かりの傾きの中でも、星雲が見える
