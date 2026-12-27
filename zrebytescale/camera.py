@@ -18,22 +18,24 @@ from . import proof
 
 LUMA = np.float32((.299, .587, .114))
 ROOM = 6                   # px：枠のまわりに、余分に計算する幅
-BLURS = .3, .45, .6, .75, .9, 1.2                  # px：試す、レンズのぼけ
-HOLDS = .3, .1, .03, .01, .003                     # 試す、なめらかさの重み
+BLURS = .45, .6, .75, .9, 1.2                      # px：試す、レンズのぼけ（本物の動画は、形の変わり方の分だけ狭く読みがちなので、.45 から）
+HOLDS = .3, .1, .03, .01                           # 試す、なめらかさの重み（これより小さいと、画素の格子の縞と、縁の暗いふちが出る）
 EDGE = 4.                  # 0〜255（目で見る明るさ）：となりとの差がこれより大きい所は、縁とみて、ならす力を弱める
 EASE = .25                 # 暗い所ほど、同じ光の差が目には大きく見える。その効き方の上限を決める、明るさ（0〜1）
 TONE = 2.2                 # 画面の明るさ → 光の強さ。ぼけは、光の強さの上で起きる
 BEND = .97                 # 曲がった動きは、見せていないコマの外れがこの割合より小さくなる時だけ使う
 HALF = .7                  # 一致がこれより低い細かさは、「ある」と言わない
 CALM = .3                  # 食い違いの小さい方から、この割合の所を、雑音だけの所とみなす
-GENTLE = .03               # ほとんど動かない物（写った場所が STILL の倍より少ない）では、なめらかさの重みをこれより小さくしない（同じ誤りが何コマにも出て、当てになる物に見える）
-STILL = 4                  # 物が写った場所がこれより少なければ、止まっているとみなす（細かさは増えない）
+GENTLE = .03               # ほとんど動かない物では、なめらかさの重みをこれより小さくしない（同じ誤りが何コマにも出て、当てになる物に見える）
+STILL = 8                  # 物が写った場所がこれより少なければ、止まっているとみなす（細かさは増えない）
 APART = .5                 # px：物がこれだけ動くと、圧縮や画素の誤りが、別の出方になるとみなす
 TURNS = 12                 # 1 回の解き直しで、くり返す回数（設定を決める時と、仕上げで、同じにする）
 DOUBT = 1.01               # 見せていないコマの外れが、いちばん良い物のこの倍までなら、1 つ広いぼけも、本当かもしれないとみなす
 NEAR = 7                   # 見本に近い方から、このコマ数で土台を作る（動く物は、向きが変わると形も変わる）
 TRUST = 2.                 # 土台との食い違いが、雑音のこの倍になった所は、重さを半分にする
 FEW = 3.                   # 重さを足して、このコマ分に届かない所は、重ねが効いていないとみなす
+MILD = 4.                  # px：これより大まかな明るさと色は、見本のコマに合わせる（日なたから日陰に入る車は、コマごとに明るさが変わる）
+CAREFUL = .85              # 知らせる倍率に掛ける、控えめの分（本物の車で、答えより大きめに出た分）
 STEP = 1.06                # 大きさがこの比だけ違うコマは、別のぼけとして扱う
 
 
@@ -469,7 +471,7 @@ def enlarge(frames, at: int, box, scale: int = 4, reach: int = 30, say=None) -> 
         ids, ways, weigh, sure, noise, J = again(ids, ways, weigh, .6, .03, False)
     if len(ids) < 4:
         raise CameraError("同じ物を写したコマが 4 コマありません")
-    table = J.predict(sure, noise, start, BLURS[1:5], HOLDS[1:])
+    table = J.predict(sure, noise, start, BLURS[:4], HOLDS[1:])
     blur, hold = min(table, key=table.get)
     straight = again(ids, ways, weigh, blur, hold, False)
     curved = again(ids, ways, weigh, blur, hold, True)
@@ -477,7 +479,7 @@ def enlarge(frames, at: int, box, scale: int = 4, reach: int = 30, say=None) -> 
     curve = min(tables[1].values()) < BEND * min(tables[0].values())
     ids, ways, weigh, sure, noise, J = curved if curve else straight
     spread = _places(ways, box, [float(v.mean()) if len(v) else 0. for v in weigh])
-    table = {q: v for q, v in tables[int(curve)].items() if spread >= 2 * STILL or q[1] >= GENTLE}
+    table = {q: v for q, v in tables[int(curve)].items() if spread >= STILL or q[1] >= GENTLE}
     blur, hold = min(table, key=table.get)
     say(f"ぼけ {blur} px・重み {hold:g} に決めました。仕上げています")
     # 意味のある倍率 1：半分ずつ別々に作った 2 枚の一致
@@ -498,27 +500,30 @@ def enlarge(frames, at: int, box, scale: int = 4, reach: int = 30, say=None) -> 
     worse, _ = J.lens(J.every, could)
     shot = worse.go(test[..., None]) + np.float32(off * np.sqrt(max(J.heavy(J.every) / spread, 1)))
     ruler = alike(solve(L, shot, hold * J.heavy(J.every), np.zeros((*size, 1), np.float32), None, 3 * TURNS, 0, L.weigh)[..., 0], test, k, sure, False)
-    worth = min(fine, ruler, *((1.,) if spread < STILL else ()))
+    worth = min(CAREFUL * min(fine, ruler), 1. if spread < STILL else np.inf)
     # 検査：直した絵をもう一度ぼかして、元のコマと比べる
     some = np.maximum(onto(L, L.weigh[:, 0]), 1e-3)
     pairs = [[onto(L, v[:, c] * L.weigh[:, 0]) / some for v in (seen_as(L.go(X)), seen_as(seen))] for c in range(3)]
-    off_map = np.max([proof.misfit(*q, noise / np.sqrt(max(spread, 1)), k) for q in pairs], 0) * (sure > .5)
+    off_map = np.max([proof.misfit(*q, noise / np.sqrt(max(spread, 1)), k, .02) for q in pairs], 0) * (sure > .5)
     # 見本のコマそのものとも比べる：動いて形が変わった物は、平均とは合っても、見本とは合わない
     me = J.ids.index(at)
     one, seen = J.lens([me], blur)
     grid = [np.float32(v) for v in np.meshgrid(*((np.arange(n) + .5) / k - .5 + c - lo for n, c, lo in zip(size[::-1], corner, J.spans[me].min(0))))]
     pairs = [[cv2.remap(_flat(J.spans[me], v[:, c]), *grid, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) for v in (seen_as(one.go(X)), seen_as(seen))] for c in range(3)]
     same = np.max([proof.misfit(*q, noise, 1.2 * k) for q in pairs], 0)
+    slow = np.dstack([cv2.GaussianBlur(b - a, (0, 0), MILD * k) for a, b in pairs])
+    hiss = noise / (2 * np.sqrt(np.pi) * MILD)                           # ならした後に残る、見本のコマの雑音
+    slow = slow * (slow ** 2 / (slow ** 2 + (2 * hiss) ** 2))
     sure = sure * np.float32(np.clip(3 - 2 * cv2.dilate(same, np.ones((2 * k + 1, 2 * k + 1), np.uint8)), 0, 1))
     if scale != k:
         J = Job(frames, ids, ways, box, scale, weigh)
         start = light(plain(scale)) @ YUV.T
         X = J.colour(*J.lens(J.every, blur), hold, start)
-        sure, off_map = (cv2.resize(v, start.shape[1::-1], interpolation=cv2.INTER_LINEAR) for v in (sure, off_map))
+        sure, off_map, slow = (cv2.resize(v, start.shape[1::-1], interpolation=cv2.INTER_LINEAR) for v in (sure, off_map, slow))
         k = scale
     single = plain(k)
     s = cv2.GaussianBlur(np.clip(sure * 1.6 - .3, 0, 1), (0, 0), .5 * k)[..., None]                 # 別の動きをする背景は、見本のコマのまま
-    out = shown(X @ RGB.T) * s + single * (1 - s)
+    out = np.clip(shown(X @ RGB.T) + np.float32(slow) @ RGB.T, 0, 255) * s + single * (1 - s)
     cut = np.s_[ROOM * k:-ROOM * k, ROOM * k:-ROOM * k]
     return Shot(out[cut], single[cut], off_map[cut], s[cut][..., 0], k, box, ids, blur, hold, noise, worth, {"halves": fine, "ruler": ruler, "places": spread, "still": spread < STILL, "curved": curve, "could": could, "heavy": J.heavy(J.every), "miss": min(table.values()), "bend": min(tables[1].values()) / min(tables[0].values())}, ways)
 
