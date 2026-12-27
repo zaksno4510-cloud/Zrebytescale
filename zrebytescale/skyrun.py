@@ -102,14 +102,83 @@ def _place(cards: dict, k: int) -> dict:
     return out
 
 
-def look(pic: np.ndarray) -> np.ndarray:
-    """目で見るための絵（8 ビット）：暗い所を持ち上げ、星の明るさの違いも残す"""
-    v = pic.mean(2)
-    low = float(np.nanmedian(v))
-    dim = max(1.4826 * float(np.nanmedian(np.abs(v - low))), 1e-9)
-    high = max(float(np.nanpercentile(v, 99.9)), low + 20 * dim)
-    z = np.clip((np.nan_to_num(pic, nan=low) - np.nanmedian(pic, (0, 1)) + 1.5 * dim) / (high - low + 1.5 * dim), 0, None)
-    soft = max((high - low) / (4 * dim), 5.)
+def _apart(a: np.ndarray, err: np.ndarray, stars: np.ndarray, fwhm: float) -> tuple[np.ndarray, np.ndarray]:
+    """星と、広がった光を分ける：(星の所を、まわりの空からなめらかに埋めた絵, 星の所の重み)。stars：(x, y, 明るさ)、fwhm：星の太さ（どちらも、この絵の画素で）"""
+    a, free, s = a.copy(), np.isfinite(a).all(2), fwhm / 2.3548
+    disc = np.zeros(a.shape[:2], np.float32)
+    for x, y, f in stars:
+        if not (0 <= x < a.shape[1] and 0 <= y < a.shape[0]):
+            continue
+        peak = f / (2 * np.pi * s * s) / max(float(err[int(y), int(x)]), 1e-12)          # 星のまん中が、雑音の何倍か
+        r = s * np.sqrt(2 * np.log(max(peak, 1.) + 1.5)) + .8 * s + (.8 * fwhm * np.log10(peak / 100) if peak > 100 else 0)
+        q = int(np.ceil(r + 2))
+        x0, y0, x1, y1 = max(int(x) - q, 0), max(int(y) - q, 0), min(int(x) + q + 2, a.shape[1]), min(int(y) + q + 2, a.shape[0])
+        far = np.hypot(np.arange(y0, y1)[:, None] - y, np.arange(x0, x1)[None] - x)
+        disc[y0:y1, x0:x1] = np.maximum(disc[y0:y1, x0:x1], far < r + 1 if peak > 30 else np.clip((r + 1 - far) / 2, 0, 1))        # 明るい星は、裾の途中で切っても段が付かないよう、丸ごと戻す
+    hole = (disc > 0) | ~free
+    a[hole] = 0
+    out, left, s = a.copy(), hole.copy(), 1.5 * fwhm
+    while left.any() and s < 4 * max(disc.shape):                        # 近い空から順に埋める
+        w = np.float32(~hole)
+        near = cv2.GaussianBlur(w, (0, 0), s)
+        ok = left & (near > .1)
+        for c in range(a.shape[2]):
+            out[..., c][ok] = (cv2.GaussianBlur(a[..., c], (0, 0), s) / np.maximum(near, 1e-4))[ok]
+        left &= ~ok
+        s *= 1.6
+    return out, disc
+
+
+def calm(pic: np.ndarray, err: np.ndarray, stars: np.ndarray, fwhm: float, most: int = 6) -> np.ndarray:
+    """目で見る絵のための、雑音のならし：星を分けてから、空を細かさごとに分け、まわりが雑音と同じ強さしか無い所だけを弱める。淡く広い光は、広くならした層に残る。
+
+    使うのは元の絵の層だけなので、無い形は作られない（à trous：Holschneider ほか 1989 の、2 倍ずつ広げるならし）"""
+    rough = np.nan_to_num(np.float32(err.mean(2)), nan=np.inf)
+    usual = max(float(np.median(rough)), 1e-12)
+    rough = np.clip(rough, .3 * usual, 10 * usual)                       # 場所ごとの雑音（写真の少ない端では大きい）
+    sky, disc = _apart(np.float32(pic), rough, stars, fwhm)
+    out, rest = np.zeros_like(sky), sky
+    for j in range(max(1, min(most, int(np.log2(max(min(sky.shape[:2]), 8) / 8))))):
+        k = np.zeros(4 * 2 ** j + 1, np.float32)
+        k[::2 ** j] = np.float32([1, 4, 6, 4, 1]) / 16
+        soft = np.dstack([cv2.sepFilter2D(rest[..., c], -1, k, k, borderType=cv2.BORDER_REFLECT) for c in range(sky.shape[2])])
+        w, there = rest - soft, cv2.GaussianBlur(rough, (0, 0), 2. ** j)[..., None]
+        noise = np.maximum(1.4826 * np.median(np.abs(w / there), (0, 1)), 1e-12) * there           # この細かさでの雑音（絵の大半は空なので、真ん中の値で読める）
+        power = cv2.GaussianBlur(np.minimum(((w / noise) ** 2).mean(2), 25), (0, 0), 2.5 * 2 ** j)
+        out += w * np.clip((power - 1.25) / np.maximum(power, 1e-6), 0, 1)[..., None]
+        rest = soft
+    return out + rest + (np.nan_to_num(pic) - sky) * disc[..., None]     # 星は、元の画素のまま戻す
+
+
+def _town(a: np.ndarray) -> np.ndarray:
+    """街明かりなどの、空全体の明るさと色の傾き（色ごとの平らな面）。明るい側に外れた所（星雲）には、引っ張られない"""
+    s = cv2.resize(a, (24, 24), interpolation=cv2.INTER_AREA).reshape(576, -1)
+    y, x = np.mgrid[:24, :24] / 23. - .5
+    J, (gy, gx) = np.column_stack([np.ones(576), x.ravel(), y.ravel()]), np.meshgrid(np.linspace(-.5, .5, a.shape[0]), np.linspace(-.5, .5, a.shape[1]), indexing="ij")
+    out = np.zeros_like(a)
+    for c in range(a.shape[2]):
+        w = np.ones(576)
+        for _ in range(12):
+            q = np.linalg.lstsq(J * w[:, None], s[:, c] * w, rcond=None)[0]
+            r = s[:, c] - J @ q
+            d = 1.4826 * np.median(np.abs(r[r < np.median(r)] - np.median(r))) + 1e-9
+            w = np.where(r > .5 * d, (.5 * d / np.maximum(r, 1e-9)), 1.)
+        out[..., c] = np.float32(q[0] + q[1] * gx + q[2] * gy)
+    return out
+
+
+def look(pic: np.ndarray, err: np.ndarray, stars: np.ndarray, fwhm: float) -> np.ndarray:
+    """目で見るための絵（8 ビット）：雑音をならし、街明かりの傾きを引いて、暗い所を持ち上げる。星の明るさの違いも残す。数値を測るには、元の絵の方を使うこと"""
+    grey = pic.mean(2)
+    low = float(np.nanmedian(grey))
+    dim = max(1.4826 * float(np.nanmedian(np.abs(grey - low))), 1e-9)
+    high = max(float(np.nanpercentile(grey, 99.9)), low + 20 * dim)
+    a = calm(pic, err, stars, fwhm)
+    a = a - _town(a)
+    v = a.mean(2)
+    wide = max(1.4826 * float(np.median(np.abs(v - np.median(v)))), .1 * dim)   # ならした後の、空の揺れ：これを基準に持ち上げる
+    z = np.clip((a + 1.5 * wide) / (high - low + 1.5 * wide), 0, None)
+    soft = max((high - low) / (4 * wide), 5.)
     return np.uint8(np.rint(np.clip(np.arcsinh(z * soft) / np.arcsinh(soft), 0, 1) * 255))
 
 
@@ -170,7 +239,7 @@ def run(items, out, k: int = 2, at: int | None = None, dark=None, flat=None, bia
         F.write_fits(out, {"SCI": d.picture, "ERR": d.error, "USED": d.used, "SCORE": d.score}, cards, [f"zrebytescale {__version__} sky", "SCI: same units as the reference frame, per input pixel", "ERR: 1 sigma of SCI. USED: frames used. SCORE: S/N of a star here"])
     else:
         F.write_picture(out, d.picture, min(float(np.nanpercentile(d.picture, .01)), 0.))
-    v = look(d.picture)
+    v = look(d.picture, d.error, np.column_stack([(d.stars[:, :2] + .5) * k - .5, d.stars[:, 2]]) if len(d.stars) else np.zeros((0, 3)), d.fwhm * k)
     cv2.imencode(".png", v[..., ::-1] if v.shape[2] == 3 else v)[1].tofile(beside["look"])
     with open(beside["stars"], "w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f)

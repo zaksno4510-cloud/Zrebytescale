@@ -194,7 +194,7 @@ class Desk:
     def __init__(self, out: Path | None = None):
         self.lock = threading.RLock()
         self.reading = threading.Lock()                                  # 動画は、同時に 1 か所からだけ読む
-        self.work = Path(tempfile.mkdtemp(prefix=HEAD))
+        self.work = Path(tempfile.mkdtemp(prefix=HEAD)).resolve()
         self.out = Path(out).expanduser() if out else pictures_folder()
         self.items: OrderedDict[str, Item] = OrderedDict()
         self.jobs: OrderedDict[str, Job] = OrderedDict()
