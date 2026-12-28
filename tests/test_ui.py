@@ -325,3 +325,19 @@ def test_the_mode_chosen_is_used_beside_the_mended_letters(page):
     p = argparse.ArgumentParser()
     retype.arguments(p)
     assert p.parse_args(told["2"][1:]).strength == 40
+
+
+def test_the_map_of_origins_comes_with_each_picture(page):
+    a, b = (page.up("finish", n, png(drawn(s)))[1]["ids"][0] for n, s in (("a.png", 0), ("b.png", 2)))
+    asked = {"tab": "finish", "method": "kirei", "scale": "2", "map": True}
+    one, many = page.job({**asked, "items": [a]}), page.job({**asked, "items": [a, b]})
+    for job, items in ((one, [a]), (many, [a, b])):
+        assert job["state"] == "完了", job
+        assert not any("由来" in t for t in job["said"])
+        for i in items:
+            pic, at = (next(m for m in job["made"] if m["of"] == i and bool(m["map"]) == on) for on in (False, True))
+            assert abs(sum(at["map"].values()) - 1) < .01 and at["map"]["推定で補った"] > 0
+    assert sorted(m["name"] for m in one["made"]) == ["a_イラスト補正2倍.png", "a_イラスト補正2倍_由来マップ.png"]
+    assert len(list(page.desk.out.glob("*/由来マップ/*.png"))) == 2
+    job = page.job({**asked, "items": [a], "box": [10, 10, 40, 30]})
+    assert [bool(m["map"]) for m in job["made"]] == [False, True] and job["made"][1]["name"].endswith("_由来マップ.png")

@@ -28,17 +28,19 @@ from urllib.parse import parse_qs, urlsplit
 import cv2
 import numpy as np
 
-from . import __version__
+from . import __version__, origin
 from . import skyfile as F
 from .draw import picfile as PF
+from .draw.enlargefolder import MAPS
 
 PICTURE = tuple(PF.SUFFIXES)
 SKY = F.FITS + (".ser",)
 KINDS = {"finish": PICTURE, "camera": F.FILM + PICTURE, "stack": tuple(dict.fromkeys(PICTURE + SKY + F.FILM))}
 SHOWN = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".bmp": "image/bmp"}      # そのまま画面に出せる物
 METHODS = {"auto": "標準", "kirei": "イラスト補正", "kukkiri": "輪郭強調"}
-NAMES = (("一番よい1コマ", "最良フレーム"), ("描き直し_見やすい版", "視認性強調_描き直し"), ("合わない所", "不一致マップ"), ("重ねただけ", "合成のみ"), ("写真ごと", "画像別情報"), ("見る用", "表示用"), ("1コマ", "処理前"), ("_星.csv", "_恒星一覧.csv"))   # 命令の書く名前 → 画面での名前
-WORDS = NAMES + (                                                       # 命令の説明 → 画面での言い方
+MAP_NAME = "由来マップ"
+NAMES = ((origin.ENDING, "_" + MAP_NAME), ("一番よい1コマ", "最良フレーム"), ("描き直し_見やすい版", "視認性強調_描き直し"), ("合わない所", "不一致マップ"), ("重ねただけ", "合成のみ"), ("写真ごと", "画像別情報"), ("見る用", "表示用"), ("1コマ", "処理前"), ("_星.csv", "_恒星一覧.csv"))   # 命令の書く名前 → 画面での名前
+WORDS = NAMES + ((r"^由来：.*$", ""),                                   # 命令の説明 → 画面での言い方（由来の割合は、地図の横に出す）
     (r"^(.*)　枠 ([\d,]+)　(\d+) コマから　レンズのぼけ ([\d.]+) px　雑音 ([\d.]+)", r"対象範囲：\2　使用フレーム：\3　推定ぼけ量：\4 px　ノイズ量：\5"),
     (r"^\s*写っている細かさは、コマの画素のおよそ ([\d.]+) 倍まで。", r"有効解像度：処理前の約 \1 倍。"),
     (r"新しい細かさは増えていません（雑音・ぼけ・圧縮の荒れを直しました）", "解像度の向上は見込めませんが、ノイズ・ぼけ・圧縮劣化を補正しました"),
@@ -120,7 +122,7 @@ class Job:
     now: str = ""                                                        # 今していること
     said: list = field(default_factory=list)                             # 結果の説明
     logs: list = field(default_factory=list)
-    made: list = field(default_factory=list)                             # [(名前, 場所, どの絵の物か)]
+    made: list = field(default_factory=list)                             # [(名前, 場所, どの絵の物か, 由来の地図なら、種類ごとの割合)]
     stems: dict = field(default_factory=dict)                            # 書く名前（種類を除く、小文字）→ 絵
     began: float = 0.
     took: float = 0.
@@ -416,6 +418,8 @@ class Desk:
                 raise UiError("対応していない出力サイズです")
             label = METHODS[how] + ("" if much == "1" else "4K" if much == "4K" else f"{much}倍")
             more = ["--method", how] + (["--strength", f"{power:g}", "--bokeh", "残す" if q.get("bokeh") else "直す"] if how == "kukkiri" else [])
+            if q.get("map"):
+                more += ["--map"]
             if q.get("clear"):
                 more += ["--from", *(str(self.item(i).path) for i in q["clear"])]
             text = str(q.get("text") or "").strip()
@@ -591,7 +595,7 @@ class Desk:
                 to, n = self.out / f"{job.into}_{n}", n + 1
         to.mkdir(parents=True, exist_ok=True)
         if not job.into and "folder" in job.command:                      # 1 枚だけの folder：仕上げ方の分かる名前に
-            files = [files[0].rename(files[0].with_name(job.title))]
+            files = [f.rename(job.room / (Path(job.title).stem + origin.ENDING + ".png" if f.parent.name == MAPS else job.title)) for f in files]
         stem, n = Path(job.title).stem, 1
 
         def new(f):
@@ -602,11 +606,16 @@ class Desk:
         while not job.into and any((to / new(f)).exists() for f in files):
             n += 1
         for f in files:
-            end = to / (f.relative_to(job.room) if job.into else new(f))
+            of, shares = job.stems.get(f.stem.lower()) or (job.items[0] if len(job.items) == 1 else None), None
+            at = f.relative_to(job.room)
+            if job.into and at.parts[0] == MAPS:
+                at = Path(MAP_NAME, *at.parts[1:])
+            if f.stem.endswith(origin.ENDING) or at.parts[0] == MAP_NAME:
+                shares = origin.shares_of(f)
+            end = to / (at if job.into else new(f))
             end.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(f), str(end))
-            of = job.stems.get(f.stem.lower()) or (job.items[0] if len(job.items) == 1 else None)
-            job.made.append((end.name, end, of))
+            job.made.append((end.name, end, of, shares))
 
     # ── 知らせる ─────────────────────────────────────
     def state(self) -> dict:
@@ -614,7 +623,7 @@ class Desk:
             return {"version": __version__, "out": str(self.out),
                     "items": [{"id": i.id, "tab": i.tab, "name": i.name, "w": i.size[0], "h": i.size[1], "many": i.many, "grown": i.grown > 1, "film": i.path.suffix.lower() in SKY + F.FILM} for i in self.items.values()],
                     "jobs": [{"id": j.id, "tab": j.tab, "items": j.items, "title": j.title, "state": j.state, "done": j.done, "total": j.total, "now": j.now, "said": [t for t in map(formal, j.said) if t][-12:], "box": j.box, "at": j.at, "base": j.base, "wide": j.wide, "into": j.into,
-                              "made": [{"name": m[0], "of": m[2]} for m in j.made], "seconds": j.took or (round(time.monotonic() - j.began, 1) if j.began else 0)} for j in self.jobs.values()]}
+                              "made": [{"name": m[0], "of": m[2], "map": m[3]} for m in j.made], "seconds": j.took or (round(time.monotonic() - j.began, 1) if j.began else 0)} for j in self.jobs.values()]}
 
     def save_to(self, text: str) -> None:
         to = Path(str(text).strip().strip('"')).expanduser()
@@ -726,7 +735,7 @@ def served(desk: Desk, port: int = 0) -> tuple[ThreadingHTTPServer, str]:
             elif path == "/api/look":
                 self.say(desk.look(desk.item(q["i"])))
             elif path == "/api/made":
-                name, where, _ = desk.jobs[q["j"]].made[int(q["n"])]
+                name, where, *_ = desk.jobs[q["j"]].made[int(q["n"])]
                 if not where.exists():
                     raise UiError(f"{name}：出力先にファイルが見つかりません")
                 self.reply(*desk.show(where, most))

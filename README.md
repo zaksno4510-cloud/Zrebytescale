@@ -22,6 +22,7 @@ Zrebytescale is a non-generative image restoration and super-resolution tool wri
 | Clean up and upscale blurred anime and line art | `folder --method kirei` / `kukkiri` | same | yes, redraws lines |
 | Zoom into a small part | `crop` | one picture | as the method |
 | Copy lost detail from a sharp picture you own | `--from` | blurred and sharp picture | only from your picture |
+| Record, pixel by pixel, what comes from the input and what was added | `--map` (with `folder`, `crop`, `letter`, `sample`) | the input and the result | draws nothing, only reports |
 | Redraw unreadable text that you type in | `letter` | one picture and the text | only your text |
 | Combine hand-held photos into one finer photo | `stack` | several photos | no, with `--no-draw` |
 | Stack deep-sky photos: stars, nebulae, mosaics | `sky` | FITS, 16-bit TIFF/PNG, SER, raw Bayer | **no** |

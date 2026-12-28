@@ -193,6 +193,24 @@ Soft clouds are the opposite case: `kirei` 45.1, `kukkiri` 40.4. Things that are
 | the person moved | 17.5 | 21.7 | **26.1** | 72 % |
 | a different person | 16.4 | 18.6 | 18.6 | 0 % |
 
+### Is the origin map right? [repeatable: `bench/origin.py`]
+
+Six synthetic pictures, 144 px, 2x. Ranges are over the pictures. "False alarm": share of the true answer called "different from the input". "Found": share of an added line and disc called "different", by how far (of 255) they are off.
+
+| Input | false alarm | found: 10 off | 20 | 30 | 45 |
+|---|---|---|---|---|---|
+| no blur, no compression | 0.0 % | 57–94 % | 70–100 % | 95–100 % | 100 % |
+| blur 1.1 px | 0–0.8 % | 73–92 % | 88–97 % | 93–100 % | 96–100 % |
+| blur 0.6 px, JPEG 80 | 0–0.2 % | 7–43 % | 51–82 % | 62–93 % | 78–100 % |
+
+Mean error of the `kirei` result against the true answer (0–255), by class of the map:
+
+| Input | information of the input | estimated | different |
+|---|---|---|---|
+| no blur, no compression | 0–5 | 6–20 | almost none |
+| blur 1.1 px | 2–8 | 7–28 | 11–49 |
+| blur 0.6 px, JPEG 80 | 2–16 | 15–34 | almost none |
+
 ### Flicker in sequences, 2x [repeatable: `bench/flicker.py`]
 
 Change of the error from frame to frame, following the motion; lower is steadier. H.264, crf 20.

@@ -22,6 +22,7 @@ import numpy as np
 from scipy import fft as FT
 from scipy.optimize import minimize
 
+from . import origin
 from .clear import LUMA, Dirt, read, soft
 from .retype import _under
 
@@ -552,7 +553,7 @@ def _draw(big: np.ndarray, s: Shape, f: Found, k: float, view, C, g, dark) -> No
                 big[t:b, l:r, 3] = np.maximum(big[t:b, l:r, 3], np.uint8(np.rint(A[..., 0] * 255)))
 
 
-def redraw(rgba: np.ndarray, shapes: list[Shape], boxes, k: float = 1., view=None, method: str | None = None, size=None, shadow: bool = True, own: bool = False) -> tuple[np.ndarray, list[dict]]:
+def redraw(rgba: np.ndarray, shapes: list[Shape], boxes, k: float = 1., view=None, method: str | None = None, size=None, shadow: bool = True, own: bool = False, marks: list | None = None) -> tuple[np.ndarray, list[dict]]:
     """(k 倍にして、枠の物を見本で描き直した RGBA, 枠ごとに決めたこと)。view：仕上がりに見せる所（左, 上, 幅, 高さ。省くと絵の全体）。
     method：見本の外の描き方（kirei・auto・そのまま。省くと、1 倍はそのまま、拡大は auto）。size：見本の長い辺が、この絵で何 px か。own：色を絵に合わせず、見本のまま"""
     from .crop import MOST, crop
@@ -578,8 +579,13 @@ def redraw(rgba: np.ndarray, shapes: list[Shape], boxes, k: float = 1., view=Non
         big = cv2.resize(ground[y:y + h, x:x + w], (int(round(w * k)), int(round(h * k))), interpolation=cv2.INTER_CUBIC) if k > 1 else ground[y:y + h, x:x + w].copy()
     else:
         big = crop(ground, view, k, method=method)[0]
+    under = big.copy() if marks is not None else None
     for f, C, g, dark in put:
         _draw(big, shapes[f.shape], f, k, view, C, g, dark)
+    if marks is not None:                                # 見本で描いた所と、写っていた物を消した所
+        x, y, w, h = view
+        gone = np.uint8((ground != rgba)[y:y + h, x:x + w].any(2))
+        marks.append((big != under).any(2) | (cv2.resize(gone, big.shape[1::-1], interpolation=cv2.INTER_NEAREST) > 0))
     return big, told
 
 
@@ -588,7 +594,7 @@ def run_cli(a) -> int:
     from .draw import picfile as PF
     from .draw.enlargefolder import FolderError
     try:
-        if PF.covers([a.out], [a.item, *a.sample]):
+        if PF.covers([a.out, *([origin.beside(a.out)] if a.map else [])], [a.item, *a.sample]):
             raise SampleError("出力が、元の絵か見本と同じです。別の名前にしてください")
         if a.out.suffix.lower() not in PF.NOTED:
             raise SampleError(f"-o は {'・'.join(s[1:] for s in PF.NOTED)} のどれかにしてください（見本で描いたことを、絵のファイルに書き込みます）")
@@ -599,9 +605,12 @@ def run_cli(a) -> int:
         wide = rgba.shape[1::-1]
         boxes, view = [box_of(b, wide) for b in a.box], box_of(a.view, wide) if a.view else None
         k = a.width / (view[2] if view else wide[0]) if a.width else a.scale
-        big, told = redraw(rgba, shapes, boxes, k, view, a.method, (a.size * len(shapes) if len(a.size) == 1 else a.size) if a.size else None, a.shadow == "自動", a.colour == "見本")
+        big, told = redraw(rgba, shapes, boxes, k, view, a.method, (a.size * len(shapes) if len(a.size) == 1 else a.size) if a.size else None, a.shadow == "自動", a.colour == "見本", marks := [])
         a.out.parent.mkdir(parents=True, exist_ok=True)
         PF.write(a.out, big, replace(info, note=NOTE))
+        if a.map:
+            o = origin.trace(rgba, big, box=view, given=marks[0])
+            o.write(origin.beside(a.out))
     except (SampleError, CropError, FolderError, PF.PicFileError, OSError) as error:
         print(f"sample: {error}")
         return 2
@@ -615,6 +624,8 @@ def run_cli(a) -> int:
         if q["rest"] >= OTHER:
             print(f"  見本と、写っている物とは、細かい所が違います（背景の揺れの {q['rest']:.0f} 倍）。形の近い、別の物かもしれません")
     print(f"{big.shape[1]}×{big.shape[0]} px（{k:.2f} 倍）　→ {a.out}")
+    if a.map:
+        print(f"由来：{origin.told(o.shares())}　→ {origin.beside(a.out)}")
     print(NOTE)
     return 0
 
@@ -624,6 +635,7 @@ def arguments(p) -> None:
     p.add_argument("-o", "--out", type=Path, required=True, help="書く絵")
     p.add_argument("--with", dest="sample", type=Path, nargs="+", required=True, help="形の見本：背景の透明な PNG（背景が一色の絵でもよい）。何枚か渡すと、いちばん合う物を選ぶ")
     p.add_argument("--box", action="append", required=True, help="物のある所：左,上,幅,高さ（px か %%）。物がちょうど入るくらいに。いくつでも並べられる")
+    p.add_argument("--map", action="store_true", help=origin.HELP)
     p.add_argument("--view", help="仕上がりに見せる所：左,上,幅,高さ（px か %%）。省くと、絵の全体")
     how = p.add_mutually_exclusive_group()
     how.add_argument("--scale", type=float, default=4., help="倍率（1〜8192、既定 4。仕上がりは、長い辺が 16384 px まで）")
