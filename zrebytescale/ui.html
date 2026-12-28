@@ -121,7 +121,7 @@ body.over main{box-shadow:inset 0 0 0 3px var(--main)}
 <tr><th>輪郭強調</th><td>イラスト補正に加えて、輪郭線を再描画します。処理時間は 2〜3 倍です。水彩など柔らかい画風には適しません。</td></tr>
 <tr><th>背景のぼけを維持</th><td>意図的にぼかした背景を、補正せずに残します。</td></tr>
 <tr><th>範囲を指定</th><td>画像上をドラッグして囲んだ範囲だけを切り抜き、拡大します。</td></tr>
-<tr><th>文字の修復</th><td>範囲内のつぶれた文字を、入力した文字で描き直します。画像全体を出力します。複数行は「|」で区切ります。</td></tr>
+<tr><th>文字の修復</th><td>範囲内のつぶれた文字を、入力した文字で描き直します。画像全体を出力します。複数行は「|」で区切ります。拡大するときは、文字以外にも選択した補正モードを適用します。等倍では、文字以外は変更しません。</td></tr>
 <tr><th>拡大済みの画像</th><td>拡大した画像をもう一度拡大するより、元の画像から一度に拡大する方が、きれいに仕上がります。元の画像を追加して、必要な倍率を選んでください。</td></tr>
 <tr><th>参照画像</th><td>同じ被写体の鮮明な画像を指定すると、同一と確認できた部分に限り、失われた細部を補います。</td></tr>
 </tbody></table>
@@ -275,7 +275,11 @@ const group=(k,list,cur,pick)=>el('div',{class:'keys '+k,role:'group'},...list.m
 const radios=(name,list,cur,pick)=>list.map(([v,n,t])=>el('label',{class:'radio'},el('input',{type:'radio',name,id:name+v,checked:v===cur,onchange:()=>pick(v)}),el('span',{},el('b',{text:n}))));
 const set=(k,re=true)=>v=>{u[k]=v;keep();re&&side()};
 const sec=(h,...c)=>el('section',{},el('h2',{text:h}),...c);
-function outSize(i){const b=u.box[i.id]&&!u.text&&chosen().length===1?u.box[i.id]:[0,0,i.w,i.h];let k=+u.scale;if(u.scale==='4K'){const wide=b[2]>=b[3]?[3840,2160]:[2160,3840];k=Math.min(wide[0]/b[2],wide[1]/b[3])}return`${Math.round(b[2]*k)} × ${Math.round(b[3]*k)} px`}
+function outSize(i){const b=u.box[i.id]&&!u.text.trim()&&chosen().length===1?u.box[i.id]:[0,0,i.w,i.h];let k=+u.scale;if(u.scale==='4K'){const wide=b[2]>=b[3]?[3840,2160]:[2160,3840];k=Math.min(wide[0]/b[2],wide[1]/b[3])}return`${Math.round(b[2]*k)} × ${Math.round(b[3]*k)} px`}
+// 等倍の文字修復では、ほかの設定は効かない：選べないようにする。入力中の欄は作り直さない（日本語の変換が途切れるため）
+function textOnly(){const i=now(),n=chosen().length,only=u.tab==='finish'&&n===1&&!!i&&!!u.box[i.id]&&!!u.text.trim()&&u.scale==='1';
+ for(const q of document.querySelectorAll('[name=mode]'))q.disabled=only;for(const q of document.querySelectorAll('.rest'))q.hidden=only;
+ if($('#only'))$('#only').hidden=!only;if($('#outPx')&&i)$('#outPx').textContent=n>1?'':'出力解像度：'+outSize(i)}
 function side(){
  const i=now(),A=$('#side'),was=document.activeElement&&document.activeElement.id,top=A.scrollTop,n=chosen().length;
  A.hidden=!i;if(!i)return;
@@ -283,12 +287,12 @@ function side(){
  if(u.tab==='finish'){
   const h=u.hurts[i.id];
   if(n===1)c.push(sec('画質診断',Array.isArray(h)?el('dl',{},...h.flatMap(([name,v])=>[el('dt',{text:name}),el('dd',{},el('span',{class:'lv lv'+v,text:['なし','軽度','中度','重度'][v]}))])):el('span',{class:'dim',text:h==='x'?'診断できませんでした':'診断中…'})));
-  c.push(sec('補正モード',...radios('mode',MODES,u.method,set('method')),
-   u.method==='kukkiri'&&el('label',{class:'line'},'輪郭の強さ',el('input',{type:'range',id:'power',min:0,max:100,step:10,value:u.strength,oninput:e=>{u.strength=+e.target.value;$('#powerT').textContent=u.strength+' %';keep()}}),el('span',{id:'powerT',text:u.strength+' %'})),
-   u.method==='kukkiri'&&el('label',{class:'line'},el('input',{type:'checkbox',id:'bokeh',checked:u.bokeh,onchange:e=>set('bokeh',false)(e.target.checked)}),'背景のぼけを維持')));
-  c.push(sec('出力サイズ',group('k3',[['1','等倍'],['2','2 倍'],['3','3 倍'],['4','4 倍'],['8','8 倍'],['4K','4K']],u.scale,set('scale')),el('span',{class:'dim',text:n>1?'':'出力解像度：'+outSize(i)}),u.scale!=='1'&&chosen().some(q=>q.grown)&&el('div',{class:'msg ask',id:'again',text:'この画像は拡大済みです。元の画像から拡大すると、よりきれいに仕上がります。'})));
-  if(n===1&&u.box[i.id])c.push(sec('文字の修復（任意）',el('input',{type:'text',id:'text',placeholder:'正しい文字','aria-label':'正しい文字',value:u.text,oninput:e=>{u.text=e.target.value}})));
-  const lend=mine().filter(q=>q.id!==i.id&&!chosen().includes(q));if(lend.length&&!u.text)c.push(sec('参照画像（任意）',el('select',{id:'lend','aria-label':'参照画像',onchange:e=>{u.clear=e.target.value?[e.target.value]:[]}},el('option',{value:'',text:'使用しない'}),...lend.slice(0,300).map(q=>el('option',{value:q.id,text:q.name,selected:u.clear[0]===q.id})))));
+  c.push(sec('補正モード',...radios('mode',MODES,u.method,set('method')),el('div',{class:'dim',id:'only',hidden:true,text:'等倍の文字修復では、文字以外は変更しません。'}),
+   u.method==='kukkiri'&&el('label',{class:'line rest'},'輪郭の強さ',el('input',{type:'range',id:'power',min:0,max:100,step:10,value:u.strength,oninput:e=>{u.strength=+e.target.value;$('#powerT').textContent=u.strength+' %';keep()}}),el('span',{id:'powerT',text:u.strength+' %'})),
+   u.method==='kukkiri'&&el('label',{class:'line rest'},el('input',{type:'checkbox',id:'bokeh',checked:u.bokeh,onchange:e=>set('bokeh',false)(e.target.checked)}),'背景のぼけを維持')));
+  c.push(sec('出力サイズ',group('k3',[['1','等倍'],['2','2 倍'],['3','3 倍'],['4','4 倍'],['8','8 倍'],['4K','4K']],u.scale,set('scale')),el('span',{class:'dim',id:'outPx'}),u.scale!=='1'&&chosen().some(q=>q.grown)&&el('div',{class:'msg ask',id:'again',text:'この画像は拡大済みです。元の画像から拡大すると、よりきれいに仕上がります。'})));
+  if(n===1&&u.box[i.id])c.push(sec('文字の修復（任意）',el('input',{type:'text',id:'text',placeholder:'正しい文字','aria-label':'正しい文字',value:u.text,oninput:e=>{u.text=e.target.value;textOnly()}})));
+  const lend=mine().filter(q=>q.id!==i.id&&!chosen().includes(q));if(lend.length)c.push(Object.assign(sec('参照画像（任意）',el('select',{id:'lend','aria-label':'参照画像',onchange:e=>{u.clear=e.target.value?[e.target.value]:[]}},el('option',{value:'',text:'使用しない'}),...lend.slice(0,300).map(q=>el('option',{value:q.id,text:q.name,selected:u.clear[0]===q.id})))),{className:'rest'}));
  }else if(u.tab==='stack'){
   c.push(sec('対象の種類',...radios('how',HOW,u.how,set('how'))));
   const k={stack:'stackScale',sky:'skyScale',moon:'moonScale'}[u.how];
@@ -310,7 +314,7 @@ function side(){
    if(ok&&last.said.length)foot.append(el('details',{open:u.log||part,ontoggle:e=>u.log=e.target.open},el('summary',{text:'処理結果の詳細'}),el('div',{id:'log',text:last.said.map(tidy).join('\n')})))}
   foot.append(el('button',{id:'go',type:'button',class:'btn main',text:n>1&&u.tab==='finish'?`一括処理を実行（${n} 件）`:u.tab==='stack'?`合成を実行（${chosen().reduce((a,q)=>a+q.many,0)} フレーム）`:'処理を実行',onclick:guard(start)}));
  }
- c.push(foot);A.replaceChildren(...c.filter(Boolean));A.scrollTop=top;if(was&&document.getElementById(was)){const e=document.getElementById(was);e.focus({preventScroll:true});if(e.type==='text')e.setSelectionRange(e.value.length,e.value.length)}
+ c.push(foot);A.replaceChildren(...c.filter(Boolean));textOnly();A.scrollTop=top;if(was&&document.getElementById(was)){const e=document.getElementById(was);e.focus({preventScroll:true});if(e.type==='text')e.setSelectionRange(e.value.length,e.value.length)}
 }
 const tidy=t=>t.replace(/^(folder|crop|letter|stack|sky|moon|camera): /,'');
 async function start(){

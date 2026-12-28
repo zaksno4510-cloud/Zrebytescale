@@ -5,17 +5,23 @@ FITS は、公開されている規格（2880 バイトごとの区切り、80 �
 from __future__ import annotations
 
 import struct
+import threading
+import weakref
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import cv2
 import numpy as np
 
+from . import room
+
 FITS = (".fits", ".fit", ".fts")
 OTHER = (".tif", ".tiff", ".png", ".ser")
 FILM = (".avi", ".mov", ".mp4", ".mkv")            # 月・惑星の動画だけで使う
 TYPES = {8: ">u1", 16: ">i2", 32: ">i4", 64: ">i8", -32: ">f4", -64: ">f8"}
 BLOCK = 2880
+HOLD = .25               # 読んだ写真を取っておくのに使う、空きメモリの割合
 BAYER = ("RGGB", "BGGR", "GRBG", "GBRG")          # 1 画素に 1 色だけ写るカラーカメラの、左上 2×2 画素の色（左上・右上・左下・右下）
 SER_BAYER = {8: "RGGB", 9: "GRBG", 10: "GBRG", 11: "BGGR"}
 
@@ -34,6 +40,7 @@ class Photos:
     cards: dict = field(default_factory=dict)
     fits: bool = False
     bayer: str | None = None             # カラーカメラの、色の並び（補う前の生の写真の時）
+    white: float | None = None           # いちばん明るい時の数。ファイルの数の形で決まる（中身の明るさからは決めない）。小数の写真では None
 
 
 def is_sky(path) -> bool:
@@ -119,7 +126,7 @@ def _fits(path: Path) -> Photos:
         if blank is not None and kind.kind in "iu":
             out[a == blank] = np.nan
         return np.ascontiguousarray(out.transpose(1, 2, 0)) if colour else out[..., None]
-    return Photos(path, 1 if colour else deep, (h, w, 3 if colour else 1), one, cards, True, bayer if bayer in BAYER and not colour else None)
+    return Photos(path, 1 if colour else deep, (h, w, 3 if colour else 1), one, cards, True, bayer if bayer in BAYER and not colour else None, {8: 255., 16: 65535.}.get(c["BITPIX"]))
 
 
 def _ser(path: Path) -> Photos:
@@ -138,17 +145,40 @@ def _ser(path: Path) -> Photos:
     def one(i: int) -> np.ndarray:
         a = np.float32(data[i])
         return a[..., ::-1].copy() if colour == 101 else a
-    return Photos(path, many, (h, w, planes), one, bayer=SER_BAYER.get(colour))
+    return Photos(path, many, (h, w, planes), one, bayer=SER_BAYER.get(colour), white=255. if deep <= 8 else 65535.)
 
 
-def _other(path: Path) -> Photos:
+_kept: OrderedDict = OrderedDict()                   # 読んだ写真（ファイルの数の形のまま）。空きメモリの一部だけを使い、古い物から手放す
+_lock = threading.Lock()
+
+
+def _pixels(path: Path, key: tuple) -> np.ndarray:
+    with _lock:
+        if key in _kept:
+            _kept.move_to_end(key)
+            return _kept[key]
     a = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_UNCHANGED)
     if a is None:
         raise SkyFileError(f"{path.name}：開けません")
-    a = np.float32(a[..., None] if a.ndim == 2 else a[..., 2::-1] if a.shape[2] >= 3 else a[..., :1])
+    a = a[..., None] if a.ndim == 2 else a[..., 2::-1] if a.shape[2] >= 3 else a[..., :1]
     if a.shape[2] == 3 and (a[..., 0] == a[..., 1]).all() and (a[..., 0] == a[..., 2]).all():
         a = a[..., :1]
-    return Photos(path, 1, a.shape, lambda i: np.ascontiguousarray(a))
+    a = np.ascontiguousarray(a)
+    with _lock:
+        _kept[key] = a
+        much = sum(q.nbytes for q in list(_kept.values()))
+        while len(_kept) > 1 and much > HOLD * (room.free() + much):
+            much -= _kept.popitem(last=False)[1].nbytes
+    return a
+
+
+def _other(path: Path) -> Photos:
+    seen = path.stat()
+    key = path, seen.st_mtime_ns, seen.st_size
+    a = _pixels(path, key)
+    out = Photos(path, 1, a.shape, lambda i: np.float32(_pixels(path, key)), white=float(np.iinfo(a.dtype).max) if a.dtype.kind == "u" else None)
+    weakref.finalize(out, _kept.pop, key, None)                         # もう使わない写真は、持っていない
+    return out
 
 
 def _film(path: Path) -> Photos:
@@ -180,7 +210,7 @@ def _film(path: Path) -> Photos:
             state["last"] = b
         b = np.float32(state["last"])
         return b[..., :1].copy() if grey else b[..., ::-1].copy()
-    return Photos(path, many, (*a.shape[:2], 1 if grey else 3), one)
+    return Photos(path, many, (*a.shape[:2], 1 if grey else 3), one, white=255.)
 
 
 def opened(path, film: bool = False) -> Photos:

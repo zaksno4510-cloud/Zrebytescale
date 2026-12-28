@@ -5,7 +5,7 @@ type: software
 authors:
   - name: "Zrebytescale の作者"
     alias: "zaksno4510-cloud"
-version: 0.14.0
+version: 0.14.1
 date-released: "2026-12-27"
 doi: 10.5281/zenodo.25694819
 identifiers:

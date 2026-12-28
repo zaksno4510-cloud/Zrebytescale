@@ -116,6 +116,11 @@ def _apart(a: _Look, b: _Look) -> bool:
     return both > 9 * x.size and float((x * y).sum()) < LIKE * both               # どちらにも、はっきりした明暗がある時だけ
 
 
+def parted(a: np.ndarray, b: np.ndarray, colours: Callable | None = None) -> bool:
+    """続く 2 コマ（RGB か RGBA）が、別のカットか。colours：steady と同じ"""
+    return _apart(*(_Look(p, colours(_full(p)) if colours else None) for p in (a, b)))
+
+
 def _waver(cut: list[_Look], i: int) -> np.ndarray:
     """cut[i - 1] から cut[i] への、升ごとのゆらぎ（点, 平均）。動いている升は 0。止まっている升が少なすぎれば、どこも 0。cut：同じカットの、続くコマ"""
     a, b, n = cut[i - 1], cut[i], BLOCK // 2
