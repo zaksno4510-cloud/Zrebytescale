@@ -6,6 +6,7 @@ import cv2
 import numpy as np
 import pytest
 
+from zrebytescale import origin
 from zrebytescale import sample as SM
 from zrebytescale.auto import enlarge
 from zrebytescale.cli import main
@@ -109,7 +110,8 @@ def test_the_command_writes_the_part_and_says_it_was_drawn_from_a_sample(tmp_pat
         IM.fromarray(Q.shape(k, 160)).save(tmp_path / f"{k}.png")
     x, y, w, h = box_of("prop", 300, 15, 60)
     args = ["sample", str(tmp_path / "空.png"), "--box", f"{x},{y},{w},{h}", "--with", str(tmp_path / "boat.png"), str(tmp_path / "prop.png")]
-    assert main([*args, "-o", str(tmp_path / "出.png"), "--view", "15,15,30,20", "--width", "360", "--method", "そのまま"]) == 0
+    assert main([*args, "-o", str(tmp_path / "出.png"), "--view", "15,15,30,20", "--width", "360", "--method", "そのまま", "--map"]) == 0
+    assert .1 < origin.shares_of(tmp_path / "出_由来.png")["教わって描いた"] < .6
     out = IM.open(tmp_path / "出.png")
     assert out.size == (360, 240) and out.text["Description"] == SM.NOTE
     assert "prop：" in capsys.readouterr().out

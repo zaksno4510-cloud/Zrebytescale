@@ -428,7 +428,7 @@ class Desk:
                     raise UiError("修復する文字の範囲を指定してください")
                 k = self._to4k(first.size) if much == "4K" else float(much)
                 job.title = f"{Path(first.name).stem}_文字修復{'' if much == '1' else label[len(METHODS[how]):]}.png"
-                job.command = ["letter", str(first.path), "-o", str(room / job.title), "--box=" + ",".join(map(str, box)), "--text=" + text, "--scale", f"{k:g}"] + ([] if k == 1 else more)      # 等倍では、字のほかは変えない
+                job.command = ["letter", str(first.path), "-o", str(room / job.title), "--box=" + ",".join(map(str, box)), "--text=" + text, "--scale", f"{k:g}"] + ((["--map"] if q.get("map") else []) if k == 1 else more)      # 等倍では、字のほかは変えない
                 job.box = None                                            # 仕上がりは、絵の全体
             elif box and one:
                 k = float(much) if much != "4K" else self._to4k(box[2:])

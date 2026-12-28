@@ -341,3 +341,13 @@ def test_the_map_of_origins_comes_with_each_picture(page):
     assert len(list(page.desk.out.glob("*/由来マップ/*.png"))) == 2
     job = page.job({**asked, "items": [a], "box": [10, 10, 40, 30]})
     assert [bool(m["map"]) for m in job["made"]] == [False, True] and job["made"][1]["name"].endswith("_由来マップ.png")
+
+
+@pytest.mark.parametrize("scale", ("1", "2"))
+def test_the_map_tells_the_letters_that_were_typed_in(page, scale):
+    a = np.full((60, 120, 3), 250, np.uint8)
+    cv2.putText(a, "HELLO", (12, 38), cv2.FONT_HERSHEY_SIMPLEX, .8, (20, 20, 30), 2, cv2.LINE_AA)
+    i = page.up("finish", "字.png", png(cv2.GaussianBlur(a, (0, 0), 1.)))[1]["ids"][0]
+    job = page.job({"tab": "finish", "method": "kirei", "scale": scale, "map": True, "items": [i], "box": [8, 14, 96, 32], "text": "HELLO"})
+    assert job["state"] == "完了" and [bool(m["map"]) for m in job["made"]] == [False, True], job
+    assert .02 < job["made"][1]["map"]["教わって描いた"] < .6
