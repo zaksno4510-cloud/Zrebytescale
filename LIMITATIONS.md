@@ -22,6 +22,14 @@ There is no generative AI and no learned model. The drawing modes still change t
 - `sample` and `letter` draw what you supplied. With `sample`, the fine detail is that of your sample, not of the photographed object, and the output file says so in its description.
 - Use `auto` if the result must stay close to the input. `auto` does not remove blur that is already there.
 
+## What the origin map (`--map`) cannot tell
+
+- It shows where the information comes from, not how good the picture looks. A blurred input enlarged with `auto` stays blurred and is still almost entirely "information of the input".
+- "Estimated" means that the input alone cannot confirm it. It does not say whether the estimate is right.
+- Faint changes can be missed: in tests, an added mark 30 levels (of 255) off was found in 93 to 100 % of its area on uncompressed pictures, but in only 62 to 93 % on JPEG pictures.
+- It cannot tell whether the measured blur strength was right.
+- It is not available for `stack`, `sky`, `moon` and `camera`, which collect detail from many frames.
+
 ## By mode
 
 **Illustrations (`auto`, `kirei`, `kukkiri`, `film`)**

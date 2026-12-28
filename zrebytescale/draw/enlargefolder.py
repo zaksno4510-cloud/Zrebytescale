@@ -37,10 +37,12 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from .. import origin
 from ..room import free as _free
 from . import picfile as PF
 
 RECORD = "_拡大の記録.json"
+MAPS = "由来"                # 由来の地図（origin）を書く、出力の中のフォルダ
 VERSION = 12               # 11: what moves in a film is followed and drawn from one frame; 8: frames of a compressed film are trusted less beside lines; 7: deep grey pictures keep their brightness, colours of a JPEG are written whole; 6: kirei reads the blur in three ways, kukkiri; 5: numbered pictures are frames of one film; 4: kirei tells coloured detail from blots; 3: auto and the diagnosis; 2: a veil keeps its thinness (drawing.outline_up); what an older one made is made again
 METHODS = ("auto", "kirei", "kukkiri", "split", "mend", "layers", "drawn")
 REDRAWN = ("kirei", "kukkiri")       # 傷みを自分で読んで、絵ぜんたいを描き上げる方法
@@ -54,7 +56,7 @@ MOST = 8.0
 NEEDS = 2400           # bytes a px of the original, at twice its size (split: 10.3 GB for five of 772×1205)
 NUMBER = re.compile(r"(.*?)(\d+)(\D*)$")      # 名前の、いちばん後ろの番号
 AFTER = 24             # コマ：連番の途中だけを作り直す時に、続きを見るために余分に読む数
-KEPT = {"name", "sha", "settings", "from", "size", "db", "deep", "made", "seconds", "same_as", "same_file", "kept", "cut", "drawn", "frames", "beside", "after"}      # 記録のうち、その絵だけの事
+KEPT = {"name", "sha", "settings", "from", "size", "db", "deep", "made", "seconds", "same_as", "same_file", "kept", "cut", "drawn", "frames", "beside", "after", "origin"}      # 記録のうち、その絵だけの事
 
 
 class FolderError(ValueError):
@@ -457,14 +459,17 @@ def run(*args, **kwargs) -> dict:
 
 def _run(items, out, scale: float | None = 2.0, height: int | None = None, method: str = "auto", style: str = "cel", denoise: float | None = None,
         fill: bool = False, flat: str = "自動", kind: str | None = None, again: bool = False, unblur: bool = False, thick: float = 0.0, ink: float = 1.0, repair: str = "自動", jobs: int | None = 1, cache: str = "", say=print, tell=None, single: bool = False,
-         strength: float = 100., bokeh: str = "直す", clear=None) -> dict:
+         strength: float = 100., bokeh: str = "直す", clear=None, maps: bool = False) -> dict:
     out = Path(out)
     todo = pictures(items)
     clear = [str(f) for f, _ in pictures(clear)] if clear else None              # 同じ物を描いた、はっきりした絵：細部を借りる
     for item in map(Path, items):
         if item.is_dir() and (_inside(out, item) or _inside(item, out)):
             raise FolderError("出力フォルダは、元の絵のフォルダの外にしてください（元の絵を上書きしないため）")
-    if PF.covers([out / (p.with_suffix("." + kind) if kind else p) for _, p in todo], [*(f for f, _ in todo), *(clear or [])]):
+    names = [p.with_suffix("." + kind) if kind else p for _, p in todo]
+    if maps and any(p.parts[0] == MAPS for p in names):
+        raise FolderError(f"元の絵のフォルダの中に「{MAPS}」という名前のフォルダがあります。--map で書く地図と重なるので、名前を変えてください")
+    if PF.covers([*(out / p for p in names), *(_map(out, p.as_posix()) for p in names if maps)], [*(f for f, _ in todo), *(clear or [])]):
         raise FolderError("出力先が、元の絵か、はっきりした絵と同じです。別のフォルダにしてください")
     if method not in METHODS:
         raise FolderError(f"--method は {'・'.join(METHODS)} です")
@@ -497,6 +502,8 @@ def _run(items, out, scale: float | None = 2.0, height: int | None = None, metho
 
     def good(name, row, **more):
         row.setdefault("settings", settings)
+        if "origin" in before.get(name, {}) and not more:  # 作り直した絵の、前の地図は、もう合わない
+            _map(out, name).unlink(missing_ok=True)
         if name in where and not more:
             r, i = where[name]
             row["beside"] = r.seen(i, row.get("cut", name))
@@ -577,13 +584,32 @@ def _run(items, out, scale: float | None = 2.0, height: int | None = None, metho
             good(name, ready[name], kept=True)
             continue
         PF.copy(out / like, dst)
-        good(name, {**{n: v for n, v in record["pictures"][like].items() if n not in ("beside", "after")}, "same_as": like, "seconds": 0.0})
+        good(name, {**{n: v for n, v in record["pictures"][like].items() if n not in ("beside", "after", "origin")}, "same_as": like, "seconds": 0.0})
+    for src, name in zip((f for f, _ in todo), (p.as_posix() for p in names)) if maps else ():
+        row, at = record["pictures"].get(name), _map(out, name)
+        if name not in rows or not row or (row.get("origin") and at.is_file()):
+            continue
+        try:
+            rgba = PF.read(src)[0]
+            o = origin.trace(rgba, PF.read(out / name)[0], clear=clear, steps=STEP if row.get("way") == "色数のまま" and row["size"] != row["from"] else 0.)
+            o.write(at)
+        except (OSError, ValueError, cv2.error) as error:
+            say(f"  {name}　由来の地図は書けませんでした：{error}")
+            continue
+        row["origin"] = rows[name]["origin"] = o.shares()
+        _write_record(out, record)
+        say(f"  {name}　由来：{origin.told(row['origin'])}")
     failed.sort(key=lambda f: f["name"])
     rows = [rows[k] for k in sorted(rows)]
     record["failed"] = failed
     _write_record(out, record)
     look = sorted((r for r in rows if r["db"] < LOOKS.get(r.get("way"), LOOK)), key=lambda r: r["db"])
     return {"rows": rows, "failed": failed, "look": look, "asked": len(todo), "seconds": round(time.monotonic() - start, 1)}
+
+
+def _map(out: Path, name: str) -> Path:
+    """絵 name の、由来の地図の場所"""
+    return out / MAPS / (name if name.lower().endswith(".png") else name + ".png")
 
 
 def _sha(path: Path) -> str:
@@ -598,7 +624,7 @@ def run_cli(args) -> int:
     try:
         got = run(args.items, args.out, 1.0 if args.same_size else args.scale, args.height if not args.same_size else None, args.method, args.style,
                   args.denoise, args.fill, args.flat, None if args.type == "元のまま" else args.type, args.again, args.unblur, args.thick, args.ink, args.repair, args.jobs, single=args.single,
-                  strength=args.strength, bokeh=args.bokeh, clear=args.clear, **lines)
+                  strength=args.strength, bokeh=args.bokeh, clear=args.clear, maps=args.map, **lines)
     except (FolderError, PF.PicFileError) as error:
         if args.json:
             tell({"event": "end", "code": 2, "why": str(error)})
@@ -637,6 +663,7 @@ def arguments(p) -> None:
     p.add_argument("--method", choices=METHODS, default="auto", help="auto（既定）：元に忠実に。線の描き直しをどれだけ混ぜるかを、絵ごとに決める。kirei：アニメ絵のぼけ・にじんだ色・小さな字を直し、線を細く濃く入れて、描き上げたようにきれいにする。kukkiri：kirei に加えて、線を 1 本ずつ引き直し、最初からぼけている背景も直して、くっきりさせる（時間は kirei の 2〜3 倍）。split：線と色を分けて描き直す。mend：ぼけた線を引き直し、にじんだ面を塗り直す。layers：速い。drawn：部位の中だけで色を補う")
     p.add_argument("--strength", type=float, default=100., help="--method kukkiri の、線を引き直す強さ（0〜100、既定 100。0 は kirei の線のまま）")
     p.add_argument("--bokeh", choices=BOKEH, default="直す", help="--method kukkiri の、最初からぼけている背景の扱い。直す（既定）か、残す（わざとぼかした絵に）")
+    p.add_argument("--map", action="store_true", help=origin.HELP + "（出力の中の「由来」フォルダに）")
     p.add_argument("--from", dest="clear", type=Path, nargs="+", metavar="はっきりした絵", help=FROM)
     p.add_argument("--style", choices=["cel", "paint"], default="cel", help="cel（既定。平らな色）か paint（塗りの絵）")
     p.add_argument("--unblur", action="store_true", help="ぼけの量を絵から測って戻す（ぼけていない絵は変えない。淡くなった線が、太らずに濃く戻る）")

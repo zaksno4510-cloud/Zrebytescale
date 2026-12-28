@@ -25,6 +25,7 @@ import cv2
 import numpy as np
 from scipy.optimize import minimize
 
+from . import origin
 from .clear import LUMA, soft
 
 EM = 96                              # px：合わせに使う字の細かさ
@@ -494,9 +495,10 @@ def _near(pic, box):
 
 
 def redraw(rgba: np.ndarray, spots, k: float = 1., method: str | None = None, font=None, tall: bool | None = None,
-           strength: float = 100., bokeh: str = "直す", clear=None) -> tuple[np.ndarray, list[Line]]:
+           strength: float = 100., bokeh: str = "直す", clear=None, marks: list | None = None) -> tuple[np.ndarray, list[Line]]:
     """(k 倍にして、字を描き直した RGBA, 合わせた行)。spots：[(枠 (左, 上, 幅, 高さ), 正しい字（行の切れ目は |）)]。
-    method：字の外の描き方（kirei・kukkiri・auto・そのまま。省くと、1 倍はそのまま、拡大は kirei）。strength・bokeh・clear は、folder と同じ"""
+    method：字の外の描き方（kirei・kukkiri・auto・そのまま。省くと、1 倍はそのまま、拡大は kirei）。strength・bokeh・clear は、folder と同じ。
+    marks：渡すと、字を描いた所（返す絵と同じ大きさの bool）を足す"""
     from .clear import read
     if not 1 <= k <= 8:
         raise RetypeError("倍率は 1〜8 です")
@@ -534,8 +536,11 @@ def redraw(rgba: np.ndarray, spots, k: float = 1., method: str | None = None, fo
     else:
         from .draw.enlargefolder import one
         big = one(rgba, k, "auto" if method == "そのまま" else method, strength=strength, bokeh=bokeh, clear=clear)[0]
+    ground = big
     for q, blur in zip(lines, spread):
         big = draw(big, q, k, blur)
+    if marks is not None:
+        marks.append((big != ground).any(2))
     return big, lines
 
 
@@ -545,15 +550,18 @@ def run_cli(a) -> int:
     from .draw.enlargefolder import FolderError, pictures
     try:
         clear = [f for f, _ in pictures(a.clear)] if a.clear else None
-        if PF.covers([a.out], [a.item, *(clear or [])]):
+        if PF.covers([a.out, *([origin.beside(a.out)] if a.map else [])], [a.item, *(clear or [])]):
             raise RetypeError("出力が、元の絵か、はっきりした絵と同じです。別の名前にしてください")
         if len(a.box or []) != len(a.text or []):
             raise RetypeError("--box と --text は、同じ数だけ並べてください")
-        rgba, info = PF.read(a.item)
+        (rgba, info), marks = PF.read(a.item), []
         spots = [(box_of(b, rgba.shape[1::-1]), t) for b, t in zip(a.box or [], a.text or [])]
-        big, lines = redraw(rgba, spots, a.scale, a.method, a.font, {"縦": True, "横": False}.get(a.direction), a.strength, a.bokeh, clear)
+        big, lines = redraw(rgba, spots, a.scale, a.method, a.font, {"縦": True, "横": False}.get(a.direction), a.strength, a.bokeh, clear, marks)
         a.out.parent.mkdir(parents=True, exist_ok=True)
         PF.write(a.out, big, replace(info, note=NOTE if a.out.suffix.lower() in PF.NOTED else None, grown=info.grown * big.shape[1] / rgba.shape[1]))
+        if a.map:
+            o = origin.trace(rgba, big, clear=clear, given=marks[0])
+            o.write(origin.beside(a.out))
     except (RetypeError, CropError, FolderError, PF.PicFileError, OSError) as error:
         print(f"letter: {error}")
         return 2
@@ -561,6 +569,8 @@ def run_cli(a) -> int:
         t = q.dict()
         print(f"  {t['text']}　{t['font']}　{t['size']} px　{'縦' if t['tall'] else '横'}　合い具合 {t['fit']:.2f}" + ("　← 低めです。字・書体・枠のどれかが違うかもしれません（書体は --font で指定できます）" if q.fit < SURE else ""))
     print(f"{len(lines)} 行を描き直しました　{big.shape[1]}×{big.shape[0]} px　→ {a.out}")
+    if a.map:
+        print(f"由来：{origin.told(o.shares())}　→ {origin.beside(a.out)}")
     return 0
 
 
@@ -573,6 +583,7 @@ def arguments(p) -> None:
     p.add_argument("--method", choices=METHODS, help="字の外の描き方。省くと、1 倍はそのまま、拡大する時は kirei")
     p.add_argument("--strength", type=float, default=100., help="--method kukkiri の、線を引き直す強さ（0〜100、既定 100）")
     p.add_argument("--bokeh", choices=("直す", "残す"), default="直す", help="--method kukkiri の、最初からぼけている背景の扱い")
+    p.add_argument("--map", action="store_true", help=origin.HELP)
     p.add_argument("--from", dest="clear", type=Path, nargs="+", metavar="はっきりした絵", help="同じ物を描いた、はっきりした絵。字のほかの細部を、そこから借りる")
     p.add_argument("--font", type=Path, help="使う書体のファイルか、フォルダ（省くと、この計算機に入っている書体から選ぶ）")
     p.add_argument("--direction", choices=("自動", "縦", "横"), default="自動", help="書く向き（既定：枠の形から決める）")

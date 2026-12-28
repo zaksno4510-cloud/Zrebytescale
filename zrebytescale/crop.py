@@ -17,9 +17,9 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from . import borrow, kirei
+from . import borrow, kirei, origin
 from .draw import picfile as PF
-from .draw.enlargefolder import BOKEH, FROM, REDRAWN, FolderError, one, pictures, repaired
+from .draw.enlargefolder import BOKEH, FROM, REDRAWN, STEP, FolderError, one, pictures, repaired
 from .kirei import NEAR, further
 
 AROUND = 800         # px：混ぜ方と傷みを決めるのに見る、切り抜きのまわりの広さ
@@ -133,7 +133,7 @@ def crop(rgba: np.ndarray, box: tuple[int, int, int, int], k: float, repair: str
 def run_cli(a) -> int:
     try:
         clear = [f for f, _ in pictures(a.clear)] if a.clear else None
-        if PF.covers([a.out], [a.item, *(clear or [])]):
+        if PF.covers([a.out, *([origin.beside(a.out)] if a.map else [])], [a.item, *(clear or [])]):
             raise CropError("出力が、元の絵か、はっきりした絵と同じです。別の名前にしてください")
         rgba, info = PF.read(a.item)
         box = box_of(a.box, rgba.shape[1::-1])
@@ -141,11 +141,16 @@ def run_cli(a) -> int:
         big, told = crop(rgba, box, k, a.repair, a.method, a.strength, a.bokeh, clear)
         a.out.parent.mkdir(parents=True, exist_ok=True)
         PF.write(a.out, big, replace(info, grown=info.grown * k))
+        o = origin.trace(rgba, big, clear=clear, box=box, steps=STEP if told.get("way") == "色数のまま" and k > 1 else 0.) if a.map else None
+        if o:
+            o.write(origin.beside(a.out))
     except (CropError, FolderError, PF.PicFileError, OSError) as error:
         print(f"crop: {error}")
         return 2
     mended = "・".join(n for n, on in (("雑音をならした", told.get("denoise")), ("ぼけを戻した", told.get("unblur"))) if on)
     print(f"{box[2]}×{box[3]} → {big.shape[1]}×{big.shape[0]} px（{k:.2f} 倍{'、' + mended if mended else ''}）　→ {a.out}")
+    if o:
+        print(f"由来：{origin.told(o.shares())}　→ {origin.beside(a.out)}")
     if a.clear:
         print(f"はっきりした絵から借りた所：{told['borrowed']:.0%}" if told.get("borrowed") else "渡された、はっきりした絵とは、同じ物と確かめられなかったので、何も借りていません")
     if info.grown > 1 and k > 1:
@@ -164,6 +169,7 @@ def arguments(p) -> None:
     how.add_argument("--width", type=int, help="仕上がりの幅（px）。--scale の代わり")
     p.add_argument("--repair", choices=("自動", "しない"), default="自動", help="自動（既定）：雑音・ぼけを測り、傷んでいる時だけ直す（--method kirei・kukkiri は、いつも自分で決める）")
     p.add_argument("--method", choices=METHODS, default="auto", help="auto（既定）：元に忠実に。kirei：アニメ絵のぼけ・にじんだ色・小さな字を直し、線を細く濃く入れて、きれいにする。kukkiri：さらに、線を 1 本ずつ引き直し、最初からぼけている背景も直して、くっきりさせる")
+    p.add_argument("--map", action="store_true", help=origin.HELP)
     p.add_argument("--from", dest="clear", type=Path, nargs="+", metavar="はっきりした絵", help=FROM)
     p.add_argument("--strength", type=float, default=100., help="--method kukkiri の、線を引き直す強さ（0〜100、既定 100。0 は kirei の線のまま）")
     p.add_argument("--bokeh", choices=BOKEH, default="直す", help="--method kukkiri の、最初からぼけている背景の扱い。直す（既定）か、残す（わざとぼかした絵に）")

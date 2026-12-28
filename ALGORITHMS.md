@@ -62,6 +62,7 @@ Raw colour (Bayer) photos are solved from the measured pixels of each colour, wi
 ## Checks built into the output
 
 - **Blur it again** (`moon`, `camera`): the result is blurred with the measured blur and compared with the original frames; disagreement beyond the noise is reported and mapped.
+- **Origin map** (`--map`; `folder`, `crop`, `letter`, `sample`): every pixel of the result gets one of five classes, computed only from the input and the result, so the yardstick is the same for every mode. The result is blurred with several strengths and shrunk to the input size; around each place the best-fitting blur is used. What still differs beyond noise and compression is "different from the input" (2). Detail finer than the finest wave that this blur lets through (contrast below 15 %) is "estimated" (1). Pixels copied by `--from` are "borrowed" (3), typed text and samples "supplied" (4); the rest is "information of the input" (0). The file is a palette PNG whose pixel values are these numbers.
 - **Even and odd halves** (`moon`): the same detail must appear in two independent halves.
 - **Report instead of force**: when registration, a typeface, a shape or a borrowed picture is not certain, the tool says so or does nothing.
 

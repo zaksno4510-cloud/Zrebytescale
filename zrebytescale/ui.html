@@ -64,6 +64,8 @@ dl{margin:0;display:grid;grid-template-columns:auto 1fr;gap:3px 14px}dt{color:va
 #care{padding:3px 10px;border-radius:3px;background:#fdf3d7;color:#5c4300;font-size:12px;font-weight:700}
 .msg.ask{background:#fdf3d7;color:#5c4300}
 .lv{display:inline-block;min-width:44px;padding:0 8px;border-radius:3px;font-size:12px;text-align:center;background:var(--idle)}.lv1{background:#fdf3d7}.lv2{background:#fbe0c2}.lv3{background:#f6cfcf}
+#care.map{background:transparent;color:var(--ink);font-weight:400;padding-left:0}#care .mark{display:inline-flex;align-items:center;gap:6px;margin-right:16px;white-space:nowrap}#care .mark i{width:14px;height:14px;border:1px solid var(--edge);border-radius:2px}
+img.grey{filter:grayscale(1)}img.veil{opacity:.55;mix-blend-mode:multiply}
 label.line{display:flex;align-items:center;gap:10px;min-height:34px}label.line input[type=range]{flex:1;accent-color:var(--main)}
 input[type=checkbox]{width:18px;height:18px;accent-color:var(--main);flex:none}
 input[type=text],select{width:100%;min-height:38px;padding:0 10px;border-radius:4px;border:1px solid var(--edge);background:var(--pane)}
@@ -123,6 +125,7 @@ body.over main{box-shadow:inset 0 0 0 3px var(--main)}
 <tr><th>範囲を指定</th><td>画像上をドラッグして囲んだ範囲だけを切り抜き、拡大します。</td></tr>
 <tr><th>文字の修復</th><td>範囲内のつぶれた文字を、入力した文字で描き直します。画像全体を出力します。複数行は「|」で区切ります。拡大するときは、文字以外にも選択した補正モードを適用します。等倍では、文字以外は変更しません。</td></tr>
 <tr><th>拡大済みの画像</th><td>拡大した画像をもう一度拡大するより、元の画像から一度に拡大する方が、きれいに仕上がります。元の画像を追加して、必要な倍率を選んでください。</td></tr>
+<tr><th>由来マップ</th><td>処理結果の各部分が、元画像の情報か、補完された部分かを色で示します。<br>灰：元画像の情報　水色：推定による補完（元画像と矛盾しませんが、元画像だけでは確認できない細部）　橙：元画像との相違（描き足し・消失・色の変化）　緑：参照画像から補完　黄：入力した文字など<br>弱い違いは検出できない場合があります。圧縮された画像では、検出できる違いが大きめのものに限られます。</td></tr>
 <tr><th>参照画像</th><td>同じ被写体の鮮明な画像を指定すると、同一と確認できた部分に限り、失われた細部を補います。</td></tr>
 </tbody></table>
 <h2 id="h-stack">複数画像の合成</h2>
@@ -168,13 +171,14 @@ const ALL='.png,.jpg,.jpeg,.webp,.bmp,.tga,.tif,.tiff',FILM='.avi,.mov,.mp4,.mkv
  finish:{name:'画像補正・拡大',head:'画像ファイルをここにドロップ',take:ALL,icon:'M3 4h14v12H3zM3 13l4-4 3 3 3-4 4 5'},
  stack:{name:'複数画像の合成',head:'同じ被写体の画像または動画をここにドロップ',take:ALL+',.fits,.fit,.fts,.ser,'+FILM,icon:'M10 3l7 4-7 4-7-4zM3 10.5l7 4 7-4M3 14l7 4 7-4'},
  camera:{name:'映像の鮮明化',head:'動画ファイルをここにドロップ',take:FILM,icon:'M2 6h11v8H2zM13 9l5-3v8l-5-3'}};
+const ORIGIN=[['元の絵の情報','元画像の情報','#eeeeee',1],['推定で補った','推定による補完','#56b4e9',1],['元の絵と違う','元画像との相違','#d55e00',1],['借りた','参照画像から補完','#009e73'],['教わって描いた','入力内容で描画','#f0e442']];
 const MODES=[['auto','標準'],['kirei','イラスト補正'],['kukkiri','イラスト補正（輪郭強調）']];
 const HOW=[['stack','写真・連番画像'],['sky','天体（恒星・星野）'],['moon','天体（月・惑星・太陽）']];
 let over=false,S={items:[],jobs:[],out:''},live=false;
 const store=(()=>{try{return JSON.parse(localStorage.zrebytescale||'{}')}catch{return {}}})();
 const u={tab:'finish',view:'cut',split:50,zoom:1,x:0,y:0,on:{},checked:new Set(),box:{},at:{},draw:false,kind:null,hurts:{},movers:{},clear:[],text:'',seenJob:null,
- method:'kirei',scale:'2',strength:100,bokeh:false,how:'stack',stackScale:2,moonScale:1,skyScale:2,best:100,area:'one',plain:false,kindF:'png',camScale:4,reach:30,...store};
-const keep=()=>{const q={};for(const k of ['tab','view','method','scale','strength','bokeh','how','stackScale','moonScale','skyScale','best','area','plain','kindF','camScale','reach'])q[k]=u[k];try{localStorage.zrebytescale=JSON.stringify(q)}catch{}};
+ method:'kirei',scale:'2',strength:100,bokeh:false,map:false,how:'stack',stackScale:2,moonScale:1,skyScale:2,best:100,area:'one',plain:false,kindF:'png',camScale:4,reach:30,...store};
+const keep=()=>{const q={};for(const k of ['tab','view','method','scale','strength','bokeh','map','how','stackScale','moonScale','skyScale','best','area','plain','kindF','camScale','reach'])q[k]=u[k];try{localStorage.zrebytescale=JSON.stringify(q)}catch{}};
 if(!TABS[u.tab])u.tab='finish';
 const mine=()=>S.items.filter(i=>i.tab===u.tab),now=()=>mine().find(i=>i.id===u.on[u.tab])||mine()[0];
 const chosen=()=>{const a=mine();if(u.tab==='stack')return a.filter(i=>!u.checked.has('-'+i.id));if(u.tab==='camera')return now()?[now()]:[];const c=a.filter(i=>u.checked.has(i.id));return c.length?c:now()?[now()]:[]};
@@ -183,17 +187,17 @@ const atOf=i=>u.at[i.id]??Math.floor(i.many/2);
 const same=(a,b)=>String(a||'')===String(b||'');
 const made=j=>j.state==='完了'||j.state==='一部完了';
 const jobOf=i=>{if(!i)return null;const J=[...S.jobs].reverse().filter(j=>j.tab===u.tab&&made(j)&&(u.tab==='stack'||j.made.some(m=>m.of===i.id))),b=u.box[i.id];if(u.tab==='camera')return J.find(j=>j.at===atOf(i)&&(!b||same(j.box,b)));return u.tab==='finish'?J.find(j=>!j.box||same(j.box,b)):J[0]};
-const madeOf=i=>{const j=jobOf(i);if(!j)return null;let list=j.made.map((m,n)=>({...m,n}));if(u.tab==='finish')return{j,list:list.filter(m=>m.of===i.id&&!/\.json$/.test(m.name)).slice(0,1)};return{j,list:list.filter(m=>/\.(png|jpe?g|tiff?|fits|webp|bmp|tga)$/i.test(m.name))}};
-const label=(m,j)=>{const t=m.name.replace(/\.\w+$/,'');return /_(処理前|最良フレーム)(_\d+)?$/.test(t)?'処理前':/_(視認性強調_描き直し|表示用)$/.test(t)?'視認性強調':/_不一致マップ$/.test(t)?'不一致マップ':/_合成のみ$/.test(t)?'合成のみ':'処理結果'};
+const madeOf=i=>{const j=jobOf(i);if(!j)return null;let list=j.made.map((m,n)=>({...m,n}));if(u.tab==='finish')return{j,list:[list.find(m=>m.of===i.id&&!m.map&&!/\.json$/.test(m.name)),list.find(m=>m.of===i.id&&m.map)].filter(Boolean)};return{j,list:list.filter(m=>/\.(png|jpe?g|tiff?|fits|webp|bmp|tga)$/i.test(m.name))}};
+const label=(m,j)=>{if(m.map)return'由来マップ';const t=m.name.replace(/\.\w+$/,'');return /_(処理前|最良フレーム)(_\d+)?$/.test(t)?'処理前':/_(視認性強調_描き直し|表示用)$/.test(t)?'視認性強調':/_不一致マップ$/.test(t)?'不一致マップ':/_合成のみ$/.test(t)?'合成のみ':'処理結果'};
 
 // ── 見せる所 ──
 const src=(i,w)=>u.tab==='camera'?url('/api/frame',{i:i.id,n:atOf(i),...(w?{w}:{})}):url('/api/pic',{i:i.id,...(w?{w}:{})});
 function shot(){                                                      // 今、見比べる 2 枚
  const i=now();if(!i)return null;const g=madeOf(i);let box=u.box[i.id];
  const own=u.tab==='camera'?'処理前のフレーム':'処理前';if(!g||!g.list.length)return{i,before:{src:src(i),name:own},w:i.w,h:i.h,part:null};
- const plain=g.list.find(m=>label(m)==='処理前'),rank=['処理結果','視認性強調','合成のみ','不一致マップ'],opts=g.list.filter(m=>m!==plain).sort((a,b)=>rank.indexOf(label(a))-rank.indexOf(label(b)));
+ const plain=g.list.find(m=>label(m)==='処理前'),rank=['処理結果','視認性強調','合成のみ','不一致マップ','由来マップ'],opts=g.list.filter(m=>m!==plain).sort((a,b)=>rank.indexOf(label(a))-rank.indexOf(label(b)));
  const m=opts.find(m=>label(m)===u.kind)||(opts.find(m=>label(m)==='視認性強調'))||opts[0]||g.list[0];
- const after={src:url('/api/made',{j:g.j.id,n:m.n}),name:label(m)};
+ const after={src:url('/api/made',{j:g.j.id,n:m.n}),name:label(m)};if(m.map){const r=opts.find(q=>!q.map);if(r)after.under={src:url('/api/made',{j:g.j.id,n:r.n}),name:'処理結果'}}
  const before=plain?{src:url('/api/made',{j:g.j.id,n:plain.n}),name:'処理前のフレーム'}:{src:src(S.items.find(q=>q.id===g.j.base)||i),name:'処理前'};
  const part=!plain&&g.j.box?g.j.box:null;
  return{i,g,opts,m,before,after,part,w:part?part[2]:i.w,h:part?part[3]:i.h,free:!!plain,wide:g.j.wide};
@@ -210,12 +214,13 @@ function stage(force){
   if(!shown.startsWith(JSON.stringify([s.before.src]).slice(0,-1))){u.zoom=1;u.x=u.y=0}
   shown=mark;const V=$('#view');V.replaceChildren();
   const img=(p,part)=>{const e=el('img',{src:p.src,alt:p.name,draggable:'false'});e._part=part;e.onload=()=>{e.classList.toggle('big',true);if(s.wide&&p===s.after){e._own=[e.naturalWidth,e.naturalHeight];lay()}if(s.free&&!s.sized){s.sized=1;s.w=e.naturalWidth;s.h=e.naturalHeight;lay()}};e.onerror=()=>say('画像を表示できませんでした：'+p.name);return e};
+  const done=()=>s.after.under?[Object.assign(img(s.after.under),{className:'grey'}),Object.assign(img(s.after),{className:'veil'})]:[img(s.after)];      // 由来マップは、処理結果に重ねて見せる
   const pane=(...c)=>{const sh=el('div',{class:'sheet'},...c),p=el('div',{class:'pane'+(drawing?' draw':'')},sh);p._s=sh;hold(p);return p};
   const tag=(p,side)=>el('span',{class:'tag '+side,text:p.name});
   const whole=drawing?null:s.part,first=drawing?{src:src(s.i),name:'処理前'}:s.before;
-  if(two){const a=pane(img(first,whole)),b=pane(img(s.after));a.append(tag(first,'l'));b.append(tag(s.after,'r'));V.append(a,b)}
-  else if(only){const b=pane(img(s.after));b.append(tag(s.after,'r'));V.append(b)}
-  else{const p=pane(img(first,whole));if(cut){const o=el('div',{class:'over'},img(s.after));p._s.append(o);p._o=o;const c=el('div',{id:'cut',role:'slider',tabindex:'0','aria-label':'処理前と処理後の境界','aria-valuemin':0,'aria-valuemax':100});c.innerHTML='<i><svg width="22" height="14" viewBox="0 0 22 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 2 2 7l5 5M15 2l5 5-5 5"/></svg></i>';slide(c,p);p.append(c,tag(first,'l'),tag(s.after,'r'))}else p.append(tag(first,'l'));V.append(p)}
+  if(two){const a=pane(img(first,whole)),b=pane(...done());a.append(tag(first,'l'));b.append(tag(s.after,'r'));V.append(a,b)}
+  else if(only){const b=pane(...done());b.append(tag(s.after,'r'));V.append(b)}
+  else{const p=pane(img(first,whole));if(cut){const o=el('div',{class:'over'},...done());p._s.append(o);p._o=o;const c=el('div',{id:'cut',role:'slider',tabindex:'0','aria-label':'処理前と処理後の境界','aria-valuemin':0,'aria-valuemax':100});c.innerHTML='<i><svg width="22" height="14" viewBox="0 0 22 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 2 2 7l5 5M15 2l5 5-5 5"/></svg></i>';slide(c,p);p.append(c,tag(first,'l'),tag(s.after,'r'))}else p.append(tag(first,'l'));V.append(p)}
  }
  lay();bars(s);
 }
@@ -259,7 +264,7 @@ function bars(s){
  $('#views').hidden=!s.after||u.draw;$('#kinds').hidden=!s.after||u.draw||!s.opts||s.opts.length<2;
  seg('#views',[['cut','スライダー比較'],['two','並べて比較'],['after','処理後のみ']].slice(s.wide?1:0),v=>v===(s.wide&&u.view==='cut'?'after':u.view),v=>{u.view=v;keep();stage()});
  if(s.opts)seg('#kinds',s.opts.map(m=>[label(m),label(m)]),v=>v===label(s.m),v=>{u.kind=v;stage()});
- $('#care').hidden=u.tab!=='camera'||!s.after;if(s.m)$('#care').textContent=label(s.m)==='視認性強調'?'輪郭を描き直した画像です。文字や番号の読み取りには使用しないでください。':'参考画像です。証拠や鑑定には使用できません。';
+ const map=s.after&&!u.draw&&s.m&&s.m.map;$('#care').classList.toggle('map',!!map);$('#care').hidden=!map&&(u.tab!=='camera'||!s.after);if(map)$('#care').replaceChildren(...ORIGIN.filter(([k,,,must])=>must||s.m.map[k]).map(([k,n,c])=>el('span',{class:'mark'},el('i',{css:{background:c}}),`${n}　${(100*(s.m.map[k]||0)).toFixed(1)} %`)));else if(s.m)$('#care').textContent=label(s.m)==='視認性強調'?'輪郭を描き直した画像です。文字や番号の読み取りには使用しないでください。':'参考画像です。証拠や鑑定には使用できません。';
  seg('#zooms',[[1,'全体表示'],[2,'200 %'],[4,'400 %']],v=>Math.abs(v-u.zoom)<.01,v=>zoomTo(v));
  const b=$('#boxB'),has=u.box[s.i.id];b.hidden=u.tab==='stack';b.setAttribute('aria-pressed',String(u.draw));b.textContent=u.draw?'範囲指定をやめる':has?'範囲指定を解除':u.tab==='camera'?'対象物を指定':'範囲を指定';
  if(u.tab==='camera'){const a=$('#at'),n=atOf(s.i);a.max=s.i.many-1;if(document.activeElement!==a||!sliding)a.value=n;$('#atT').textContent=`${n} / ${s.i.many-1}`}
@@ -291,6 +296,7 @@ function side(){
    u.method==='kukkiri'&&el('label',{class:'line rest'},'輪郭の強さ',el('input',{type:'range',id:'power',min:0,max:100,step:10,value:u.strength,oninput:e=>{u.strength=+e.target.value;$('#powerT').textContent=u.strength+' %';keep()}}),el('span',{id:'powerT',text:u.strength+' %'})),
    u.method==='kukkiri'&&el('label',{class:'line rest'},el('input',{type:'checkbox',id:'bokeh',checked:u.bokeh,onchange:e=>set('bokeh',false)(e.target.checked)}),'背景のぼけを維持')));
   c.push(sec('出力サイズ',group('k3',[['1','等倍'],['2','2 倍'],['3','3 倍'],['4','4 倍'],['8','8 倍'],['4K','4K']],u.scale,set('scale')),el('span',{class:'dim',id:'outPx'}),u.scale!=='1'&&chosen().some(q=>q.grown)&&el('div',{class:'msg ask',id:'again',text:'この画像は拡大済みです。元の画像から拡大すると、よりきれいに仕上がります。'})));
+  c.push(sec('オプション',el('label',{class:'line'},el('input',{type:'checkbox',id:'map',checked:u.map,onchange:e=>set('map',false)(e.target.checked)}),'由来マップを出力')));
   if(n===1&&u.box[i.id])c.push(sec('文字の修復（任意）',el('input',{type:'text',id:'text',placeholder:'正しい文字','aria-label':'正しい文字',value:u.text,oninput:e=>{u.text=e.target.value;textOnly()}})));
   const lend=mine().filter(q=>q.id!==i.id&&!chosen().includes(q));if(lend.length)c.push(Object.assign(sec('参照画像（任意）',el('select',{id:'lend','aria-label':'参照画像',onchange:e=>{u.clear=e.target.value?[e.target.value]:[]}},el('option',{value:'',text:'使用しない'}),...lend.slice(0,300).map(q=>el('option',{value:q.id,text:q.name,selected:u.clear[0]===q.id})))),{className:'rest'}));
  }else if(u.tab==='stack'){
@@ -319,7 +325,7 @@ function side(){
 const tidy=t=>t.replace(/^(folder|crop|letter|stack|sky|moon|camera): /,'');
 async function start(){
  const i=now(),c=chosen();if(!i)return;const q={tab:u.tab,items:c.map(x=>x.id)};
- if(u.tab==='finish')Object.assign(q,{method:u.method,scale:u.scale,strength:u.strength,bokeh:u.bokeh,box:c.length===1?u.box[c[0].id]||null:null,text:c.length===1&&u.box[c[0].id]?u.text:'',clear:u.clear.filter(x=>mine().some(m=>m.id===x)&&!q.items.includes(x))});
+ if(u.tab==='finish')Object.assign(q,{method:u.method,scale:u.scale,strength:u.strength,bokeh:u.bokeh,map:u.map,box:c.length===1?u.box[c[0].id]||null:null,text:c.length===1&&u.box[c[0].id]?u.text:'',clear:u.clear.filter(x=>mine().some(m=>m.id===x)&&!q.items.includes(x))});
  else if(u.tab==='stack')Object.assign(q,{how:u.how,scale:u[{stack:'stackScale',sky:'skyScale',moon:'moonScale'}[u.how]],best:u.best,wide:u.area==='all',plain:u.plain,kind:u.kindF});
  else Object.assign(q,{at:atOf(i),box:u.box[i.id]||null,scale:u.camScale,reach:u.reach});
  u.draw=false;await api('/api/run',q);await look();
