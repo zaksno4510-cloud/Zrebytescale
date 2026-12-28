@@ -11,6 +11,7 @@ import numpy as np
 from . import __version__
 from . import proof
 from . import skyfile as F
+from .draw import picfile as PF
 from .frames import _order
 from .moon import MoonError, together
 from .skyrun import OUT
@@ -55,7 +56,8 @@ def run(items, out, scale: int = 1, best: float = 100., strength: float = 1., le
     if out.suffix.lower() not in OUT:
         raise MoonError(f"-o は、{'・'.join(s[1:] for s in OUT)} のどれかの名前にしてください")
     beside = {n: out.with_name(f"{out.stem}_{t}{out.suffix}") for n, t in (("plain", "重ねただけ"), ("one", "一番よい1コマ"))}
-    if {p.resolve() for p in (out, *beside.values())} & ({p.resolve() for p in files} | {p.resolve() for q in (dark, flat) if q for p in gather(q)}):
+    off = out.with_name(f"{out.stem}_合わない所.png")
+    if PF.covers([out, *beside.values(), off], [*files, *(p for q in (dark, flat) if q for p in gather(q))]):
         raise MoonError("-o が元の動画と同じです。別の名前にしてください")
     if not 0 < best <= 100:
         raise MoonError("--best は 0 より大きく 100 までです")
@@ -101,7 +103,7 @@ def run(items, out, scale: int = 1, best: float = 100., strength: float = 1., le
             F.write_picture(path, a, low, high)
     fits = proof.share(d.off_map, min(16, min(d.off_map.shape) // 8)) if d.off_map is not None else None
     if fits is not None and fits < .99:                                  # 黒：合った所　白：雑音では説明できない食い違い
-        beside["off"] = out.with_name(f"{out.stem}_合わない所.png")
+        beside["off"] = off
         F.write_picture(beside["off"], np.minimum(d.off_map, 2)[..., None], 0., 2.)
     names = [p.path.name + (f"[{j}]" if p.many > 1 else "") for p, j in all_]
     return {"out": str(out), "beside": {k: str(v) for k, v in beside.items()}, "frames": d.many, "used": d.used, "left": [names[i] for i in d.left], "best": names[d.top], "rough": round(d.rough, 1), "shake": round(d.shake, 2), "reach": round(d.reach, 2), "warp": round(d.warp, 2), "agreed": round(d.agreed, 2), "fits": fits if fits is None else round(fits, 3), "off": d.off, "size": d.picture.shape[1::-1], "bayer": bayer, "seconds": round(time.monotonic() - began, 1)}

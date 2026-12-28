@@ -54,7 +54,7 @@ MOST = 8.0
 NEEDS = 2400           # bytes a px of the original, at twice its size (split: 10.3 GB for five of 772×1205)
 NUMBER = re.compile(r"(.*?)(\d+)(\D*)$")      # 名前の、いちばん後ろの番号
 AFTER = 24             # コマ：連番の途中だけを作り直す時に、続きを見るために余分に読む数
-KEPT = {"name", "sha", "settings", "from", "size", "db", "deep", "made", "seconds", "same_as", "same_file", "kept", "cut", "drawn", "frames"}      # 記録のうち、その絵だけの事
+KEPT = {"name", "sha", "settings", "from", "size", "db", "deep", "made", "seconds", "same_as", "same_file", "kept", "cut", "drawn", "frames", "beside", "after"}      # 記録のうち、その絵だけの事
 
 
 class FolderError(ValueError):
@@ -323,12 +323,49 @@ def _place_in_row(place: Path, src: Path) -> tuple | None:
     found = NUMBER.match(place.stem)
     if not found:
         return None
-    from PIL import Image
     try:
-        with Image.open(src) as im:
-            return (place.parent.as_posix(), found[1], found[3], place.suffix.lower(), im.size), int(found[2])
+        return (place.parent.as_posix(), found[1], found[3], place.suffix.lower(), PF.size(src)), int(found[2])
     except (OSError, SyntaxError, ValueError):
         return None
+
+
+class _Row:
+    """番号の続く絵 row（名前, 元の絵, 出力先, 元の絵の sha）の、どの絵が、どの絵を見て作られるか。
+    1 枚は、そのカットの初めから、AFTER コマ先（カットの終わりまで）を見て作られる。それが変わった時、間に足された時、抜かれた時は、作り直す"""
+
+    def __init__(s, row: list, before: dict, flat: str):
+        s.colours = {"自動": PF.hard, "する": colours_of}.get(flat)
+        s.row, s.before, s.at, s.new = row, before, {q[0]: i for i, q in enumerate(row)}, {}
+
+    def seen(s, i: int, cut: str, ahead: int | None = None) -> dict | None:
+        """i 番目の絵が見た物。cut：カットの初めの絵の名前。ahead：何コマ先まで（省くと AFTER）"""
+        at = s.at.get(cut, i + 1)
+        ahead = min(AFTER if ahead is None else ahead, len(s.row) - 1 - i)
+        return {"ahead": ahead, "sha": hashlib.sha256("\n".join(q[3] for q in s.row[at:i + ahead + 1]).encode()).hexdigest()} if at <= i else None
+
+    def starts(s, i: int) -> bool:
+        """i 番目から、別のカットか（前に確かめた 2 枚のままなら、絵は読まない）"""
+        if not 0 < i < len(s.row):
+            return True
+        if i not in s.new:
+            (_, a, _, sha), (name, b, _, own) = s.row[i - 1], s.row[i]
+            was = s.before.get(name, {})
+            if was.get("sha") == own and was.get("after") == sha:
+                s.new[i] = True
+            else:
+                from ..film import parted
+                try:
+                    s.new[i] = parted(PF.read(a)[0], PF.read(b)[0], s.colours)
+                except Exception:                         # 読めない絵：つながっているかどうか分からない
+                    s.new[i] = False
+        return s.new[i]
+
+    def still(s, i: int, was: dict) -> bool:
+        """前に作った時と、同じ物を見ることになるか"""
+        cut, then = was.get("cut", s.row[i][0]), was.get("beside")
+        if not then:                                      # 見た物の記録が無い（前の版）：ひとりきりで作った絵だけは、変わりようがない
+            return len(s.row) == 1 and "cut" not in was
+        return s.seen(i, cut, then["ahead"]) == then and s.starts(s.at[cut]) and (then["ahead"] >= AFTER or s.starts(i + then["ahead"] + 1))
 
 
 def _follow(row: list, made: dict, k: float, jobs: int | None, how: dict, good, bad, say) -> None:
@@ -422,21 +459,22 @@ def _run(items, out, scale: float | None = 2.0, height: int | None = None, metho
     for item in map(Path, items):
         if item.is_dir() and (_inside(out, item) or _inside(item, out)):
             raise FolderError("出力フォルダは、元の絵のフォルダの外にしてください（元の絵を上書きしないため）")
-    if any(_inside(f.parent, out) and (out / place).resolve() == f.resolve() for f, place in todo):
-        raise FolderError("出力先が元の絵と同じです。別のフォルダにしてください")
+    if PF.covers([out / (p.with_suffix("." + kind) if kind else p) for _, p in todo], [*(f for f, _ in todo), *(clear or [])]):
+        raise FolderError("出力先が、元の絵か、はっきりした絵と同じです。別のフォルダにしてください")
     if method not in METHODS:
         raise FolderError(f"--method は {'・'.join(METHODS)} です")
     if jobs is not None and jobs < 1:
         raise FolderError("--jobs は 1 以上です")
     out.mkdir(parents=True, exist_ok=True)
     try:
-        before = json.loads((out / RECORD).read_text(encoding="utf-8"))["pictures"]
+        before = json.loads((out / RECORD).read_text(encoding="utf-8"))
+        before, broken = before["pictures"], before.get("broken", {})
     except (OSError, ValueError, KeyError):
-        before = {}
+        before, broken = {}, {}
     settings = dict(version=VERSION, scale=None if height else scale, height=height, method=method, style=style, denoise=denoise, fill=fill, flat=flat, unblur=unblur,
                     thick=thick, ink=ink, repair=repair, single=single, strength=strength, bokeh=bokeh, **({"clear": sorted(map(_sha, clear))} if clear else {}))
-    record = {"settings": settings, "pictures": dict(before)}
-    rows, failed, taken, first, twins, jobs_of, follow, gone = {}, [], {}, {}, [], [], {}, set()
+    record = {"settings": settings, "pictures": dict(before), "broken": {}}      # broken：読めなかった絵と、その中身の印。連番の中では、無い物として扱う
+    rows, failed, taken, first, twins, jobs_of, follow, gone, ready, where, shas = {}, [], {}, {}, [], [], {}, set(), {}, {}, {}
     start, total = time.monotonic(), len(todo)
     how = dict(method=method, style=style, denoise=denoise, fill=fill, flat=flat, unblur=unblur, thick=thick, ink=ink, repair=repair, strength=strength, bokeh=bokeh, clear=clear)
 
@@ -446,12 +484,19 @@ def _run(items, out, scale: float | None = 2.0, height: int | None = None, metho
         gone.add(name)
         failed.append({"name": src.name, "why": str(error) or type(error).__name__})
         record["pictures"].pop(name, None)
+        if name in shas:
+            record["broken"][name] = shas[name]
         say(f"  {len(rows) + len(failed)}/{total} {name}　できませんでした：{failed[-1]['why']}")
         if tell:
             tell({"event": "picture", "ok": False, "name": name, "done": len(rows) + len(failed), "total": total, "why": failed[-1]["why"]})
 
     def good(name, row, **more):
         row.setdefault("settings", settings)
+        if name in where and not more:
+            r, i = where[name]
+            row["beside"] = r.seen(i, row.get("cut", name))
+            if row.get("cut") == name and i:
+                row["after"] = r.row[i - 1][3]
         record["pictures"][name] = row
         rows[name] = {"name": name, **row, **more}
         if tell:
@@ -469,21 +514,37 @@ def _run(items, out, scale: float | None = 2.0, height: int | None = None, metho
             continue
         taken[name.lower()] = src.name
         sha, was = _sha(src), before.get(name)
+        shas[name] = sha
         row = None if single else _place_in_row(place, src)
         same = (sha, dst.suffix.lower(), row and row[0])                         # 同じ連番の中の、同じ絵は、一度だけ作る
-        if same not in first and row:
-            follow.setdefault(row[0], []).append((row[1], name, src, dst, sha))
         if not again and was and was.get("sha") == sha and was.get("settings") == settings and dst.is_file() and was.get("made") == _sha(dst):
-            good(name, was, kept=True)
-            first.setdefault(same, name)
-        elif same in first:
+            ready[name] = was
+        if same in first:
             twins.append((name, src, dst, first[same]))
-        else:
-            first[same] = name
-            jobs_of.append((name, src, dst, sha))
+            continue
+        first[same] = name
+        if row:
+            follow.setdefault(row[0], []).append((row[1], name, src, dst, sha))
+        elif name in ready:
+            good(name, ready[name], kept=True)
+        jobs_of.append((name, src, dst, sha))
     for (*_, size), row in follow.items():
+        row = [q[1:] for q in sorted(row, key=lambda q: q[:2])]
+        looks = _Row([q for q in row if broken.get(q[0]) != q[3]], before, flat)
+        where |= {q[0]: (looks, i) for i, q in enumerate(looks.row)}
+        for i, q in enumerate(looks.row):                       # 前にできた絵は、作る時に見た前後のコマも変わっていなければ、そのまま使う
+            if q[0] in ready and looks.still(i, ready[q[0]]):
+                if "after" in ready[q[0]] and i:
+                    ready[q[0]]["after"] = looks.row[i - 1][3]
+                good(q[0], ready[q[0]], kept=True)
         if len(row) > 1:
-            _follow([q[1:] for q in sorted(row, key=lambda q: q[:2])], rows, height / size[1] if height else scale or 2.0, jobs, how, good, bad, say)
+            _follow(row, rows, height / size[1] if height else scale or 2.0, jobs, how, good, bad, say)
+            row = [q for q in row if q[0] not in gone]
+            looks, cuts = _Row(row, before, flat), [record["pictures"].get(q[0], {}).get("cut") for q in row]
+            for i, q in enumerate(row):                   # カットの終わりが分かったので、次のカットは見なかったことにする
+                if cuts[i] and q[0] in rows and "kept" not in rows[q[0]]:
+                    end = next((j for j in range(i + 1, min(i + AFTER + 1, len(row))) if cuts[j] == row[j][0]), None)
+                    record["pictures"][q[0]] |= {"beside": looks.seen(i, cuts[i], end and end - 1 - i), **({"after": row[i - 1][3]} if i and cuts[i] == q[0] else {})}
     jobs_of = [q for q in jobs_of if q[0] not in rows and q[0] not in gone]
     if jobs_of:
         n = at_once(jobs, [src for _, src, _, _ in jobs_of])
@@ -507,8 +568,11 @@ def _run(items, out, scale: float | None = 2.0, height: int | None = None, metho
         if like not in rows:
             bad(name, src, FolderError(f"同じ絵の {like} ができませんでした"))
             continue
+        if name in ready and ready[name]["made"] == rows[like]["made"]:
+            good(name, ready[name], kept=True)
+            continue
         PF.copy(out / like, dst)
-        good(name, {**record["pictures"][like], "same_as": like, "seconds": 0.0})
+        good(name, {**{n: v for n, v in record["pictures"][like].items() if n not in ("beside", "after")}, "same_as": like, "seconds": 0.0})
     failed.sort(key=lambda f: f["name"])
     rows = [rows[k] for k in sorted(rows)]
     record["failed"] = failed

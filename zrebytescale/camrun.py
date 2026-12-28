@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import sys
 import time
+from collections import OrderedDict
 from pathlib import Path
 
 import cv2
 import numpy as np
 
-from . import proof, seeing
+from . import proof, room, seeing
 from . import skyfile as F
 from .camera import CameraError, enlarge, movers
 from .draw import picfile as PF
@@ -30,20 +31,25 @@ def _source(items):
     if any(p.size != films[0].size for p in films):
         raise CameraError("絵の大きさが揃っていません")
     all_ = [(p, i) for p in films for i in range(p.many)]
-    top = 1.
-    if films[0].path.suffix.lower() not in F.FILM:                       # 16 ビットの絵も、0〜255 にそろえる
-        top = 255 / 65535 if float(np.max(all_[0][0].at(0))) > 255 else 1.
-    kept = {}
+    if films[0].white is None:                                           # 小数の写真だけは、初めの 1 枚の明るさから決める
+        whites = [65535. if float(np.nanmax(all_[0][0].at(0))) > 255 else 255.] * len(films)
+    else:                                                                # 16 ビットの絵も、0〜255 にそろえる。暗い絵でも、1 枚ごとに変えない
+        whites = [p.white or films[0].white for p in films]
+    top = {id(p): 255 / w for p, w in zip(films, whites)}
+    kept: OrderedDict = OrderedDict()
 
     def frame(i: int):
         if not 0 <= i < len(all_):
             return None
-        if i not in kept:
-            if len(kept) > 400:
-                kept.clear()
-            a = np.float32(all_[i][0].at(all_[i][1])) * top
-            kept[i] = np.uint8(np.clip(np.rint(np.repeat(a, 3, 2) if a.shape[2] == 1 else a[..., :3]), 0, 255))
-        return kept[i]
+        a = kept.pop(i, None)
+        if a is None:
+            p, j = all_[i]
+            a = np.float32(p.at(j)) * np.float32(top[id(p)])
+            a = np.uint8(np.clip(np.rint(np.repeat(a, 3, 2) if a.shape[2] == 1 else a[..., :3]), 0, 255))
+            while kept and (len(kept) + 1) * a.nbytes > F.HOLD * (room.free() + len(kept) * a.nbytes):      # 空きメモリに入る分だけ持つ
+                kept.popitem(last=False)
+        kept[i] = a                                                      # 新しく使った物ほど、後ろに
+        return a
     rate = 0.
     if len(films) == 1 and films[0].path.suffix.lower() in F.FILM:
         v = cv2.VideoCapture(str(films[0].path))
@@ -60,8 +66,7 @@ def _named(out: Path, j: int = 0) -> dict:
 
 def _apart(items, out: Path) -> None:
     """元の動画や連番の絵を、上書きしないか"""
-    mine = {p.resolve() for p in gather(items)}
-    if any(p.resolve() in mine for j in range(MOST + 1) for p in _named(out, j).values()):
+    if PF.covers([p for j in range(MOST + 1) for p in _named(out, j).values()], gather(items)):
         raise CameraError("-o が元の動画か絵と同じです。別の名前にしてください")
     if out.parent.resolve() in {Path(p).resolve() for p in items if Path(p).is_dir()}:
         raise CameraError("-o は、元の連番のフォルダの外にしてください（次に走らせた時、できた絵が連番に混ざります）")

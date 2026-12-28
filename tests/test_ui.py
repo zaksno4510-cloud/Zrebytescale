@@ -1,4 +1,5 @@
 """画面（zrebytescale ui）：自分の計算機の中だけで、合言葉のある人にだけ答え、ふだんの命令と同じ絵を書くこと。"""
+import argparse
 import http.client
 import json
 import re
@@ -12,7 +13,7 @@ import cv2
 import numpy as np
 import pytest
 
-from zrebytescale import cli, ui
+from zrebytescale import cli, retype, ui
 
 
 def drawn(seed=0, side=72):
@@ -289,3 +290,38 @@ def test_no_command_words_reach_the_screen():
     for t in filter(None, shown):
         t = t.split(": ", 1)[-1]
         assert not any(w in t for w in ("--", "コマ", "枠", "絵", "moon", "folder")), t
+
+
+def test_a_photo_marked_sideways_is_measured_upright(page, tmp_path):
+    """横向きの印のある写真：画面の大きさも、囲んだ所も、起こした後の絵で数える"""
+    import io
+
+    from PIL import Image
+    flat = np.uint8(np.dstack([np.tile(np.linspace(0, 255, 120), (80, 1))] * 3))          # 左が暗く、右が明るい → 起こすと、上が暗く、下が明るい
+    e, out = Image.Exif(), io.BytesIO()
+    e[274] = 6
+    Image.fromarray(flat).save(out, "JPEG", exif=e, quality=95)
+    i = page.up("finish", "写真.jpg", out.getvalue())[1]["ids"][0]
+    i = next(q for q in page.ask("/api/state")[1]["items"] if q["id"] == i)
+    assert (i["w"], i["h"]) == (80, 120)
+    job = page.job({"tab": "finish", "items": [i["id"]], "method": "auto", "scale": "1", "box": [10, 90, 40, 30], "text": ""})
+    assert job["state"] == "完了", job
+    got = cv2.imdecode(np.fromfile(next(page.desk.out.rglob("*切り抜き*.png")), np.uint8), cv2.IMREAD_COLOR)
+    assert got.shape[:2] == (30, 40) and got.mean() > 180
+
+
+def test_the_mode_chosen_is_used_beside_the_mended_letters(page):
+    i, j = (page.up("finish", n, png(drawn(s)))[1]["ids"][0] for n, s in (("絵.png", 0), ("清書.png", 1)))
+    asked = {"tab": "finish", "items": [i], "method": "kukkiri", "strength": 40, "bokeh": True, "box": [4, 4, 40, 20], "text": "A", "clear": [j]}
+    told = {}
+    for much in ("2", "1"):
+        n = page.ask("/api/run", {**asked, "scale": much})[1]["job"]
+        told[much] = page.desk.jobs[n].command
+        page.ask("/api/stop", {"job": n})
+        page.end(n)
+    at = told["2"].index("--method")
+    assert told["2"][at:at + 7] == ["--method", "kukkiri", "--strength", "40", "--bokeh", "残す", "--from"]
+    assert "--method" not in told["1"] and "--from" not in told["1"]             # 等倍では、字のほかは変えない
+    p = argparse.ArgumentParser()
+    retype.arguments(p)
+    assert p.parse_args(told["2"][1:]).strength == 40

@@ -63,6 +63,19 @@ def grown(im: Image.Image) -> float:
         return 1.
 
 
+def size(path) -> tuple[int, int]:
+    """(幅, 高さ)。read が返す絵と同じ、「横向き」の印のとおりに起こした後の大きさ。中身は読まない"""
+    with Image.open(path) as im:
+        marked = im.format != "PNG" or any(n in im.info for n in ("exif", "Raw profile type exif", "XML:com.adobe.xmp"))      # 印の無い PNG で、絵ぜんたいを読みに行かない
+        try:
+            turned = marked and im.getexif().get(274) in (5, 6, 7, 8)
+            if turned and im.format == "TIFF":                            # 新しい Pillow は、TIFF だけは、開いた時にもう起こした大きさを言う
+                turned = im.size == (im.tag_v2.get(256), im.tag_v2.get(257))
+        except Exception:                                                 # 壊れた Exif は、よくある
+            turned = False
+        return im.size[::-1] if turned else im.size
+
+
 def read(path) -> tuple[np.ndarray, Info]:
     """(RGBA uint8, what the file said)."""
     path = Path(path)
@@ -79,7 +92,8 @@ def read(path) -> tuple[np.ndarray, Info]:
             dpi = im.info.get("dpi")
             info = Info(path.suffix.lower(), im.mode, tuple(float(v) for v in dpi) if dpi and min(dpi) > 0 else None,
                         im.info.get("icc_profile"), im.info.get("compression"), deep, grown=grown(im))
-            im = ImageOps.exif_transpose(im)                 # 写真の「横向き」の印：書く時には残らないので、先に起こす
+            if im.format != "TIFF":                          # TIFF は、読んだ時に Pillow が起こしている（もう一度起こすと、古い Pillow では 2 回まわる）
+                im = ImageOps.exif_transpose(im)             # 写真の「横向き」の印：書く時には残らないので、先に起こす
             if im.mode.startswith(("I", "F")):
                 a = np.nan_to_num(np.asarray(im).astype(np.float64), posinf=0, neginf=0)
                 im = Image.fromarray(np.clip(np.rint(a / _white(im.mode, path, a) * 255), 0, 255).astype(np.uint8))
@@ -103,6 +117,12 @@ def _bits(path: Path) -> int:
     with open(path, "rb") as f:
         head = f.read(25)
     return head[24] if len(head) == 25 and head[:4] == b"\x89PNG" else 8
+
+
+def covers(outs, given) -> bool:
+    """書く先 outs のどれかが、渡されたファイル given（元の絵・手本の絵など）と同じか"""
+    given = {Path(p).resolve() for p in given}
+    return any(Path(p).resolve() in given for p in outs)
 
 
 def _whole(path: Path, make) -> None:

@@ -81,7 +81,7 @@ class EnlargeFolderTest(unittest.TestCase):
         (self.out / "A0003.png").write_bytes(b"half")
         Image.fromarray(cel(9, soft=True)).save(self.src / "A0002.png")
         again = {r["name"]: bool(r.get("kept")) for r in self.go(method="layers")["rows"]}
-        self.assertEqual({"A0001.png": True, "A0002.png": False, "A0003.png": False}, again)
+        self.assertEqual({"A0001.png": False, "A0002.png": False, "A0003.png": False}, again, "the frame before looked at the one that changed")
         self.assertFalse(any(r.get("kept") for r in self.go(method="layers", scale=1.5)["rows"]), "other settings are another picture")
 
     def test_several_at_once_are_the_same_pictures(self):

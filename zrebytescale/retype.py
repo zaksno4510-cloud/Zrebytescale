@@ -34,7 +34,7 @@ SIZES, PITCHES = 12, (1., 1.08, .92, 1.2, 1.4, .82)
 BEST = 4                             # くわしく合わせる書体の数
 ALIKE = .012                         # 合い具合の差がこれより小さければ、同じ枠の行は、同じ書体にそろえる
 WORK = 48                            # px：これより大きな字は、このくらいに縮めて合わせる
-METHODS = ("kirei", "auto", "そのまま")
+METHODS = ("kirei", "kukkiri", "auto", "そのまま")
 LAY = set("ー―—−-‐～〜…‥＝：；()（）「」『』【】〈〉《》〔〕{}｛｝[]［］→←")      # 縦書きで、横に寝かせる字
 UP = set("、。，．")                 # 縦書きで、右上に寄る字
 SMALL = set("ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ")
@@ -493,15 +493,20 @@ def _near(pic, box):
     return pic[t:max(y + h + b, 48), l:max(x + w + a, 48)]
 
 
-def redraw(rgba: np.ndarray, spots, k: float = 1., method: str | None = None, font=None, tall: bool | None = None) -> tuple[np.ndarray, list[Line]]:
+def redraw(rgba: np.ndarray, spots, k: float = 1., method: str | None = None, font=None, tall: bool | None = None,
+           strength: float = 100., bokeh: str = "直す", clear=None) -> tuple[np.ndarray, list[Line]]:
     """(k 倍にして、字を描き直した RGBA, 合わせた行)。spots：[(枠 (左, 上, 幅, 高さ), 正しい字（行の切れ目は |）)]。
-    method：字の外の描き方（kirei・auto・そのまま。省くと、1 倍はそのまま、拡大は kirei）"""
+    method：字の外の描き方（kirei・kukkiri・auto・そのまま。省くと、1 倍はそのまま、拡大は kirei）。strength・bokeh・clear は、folder と同じ"""
     from .clear import read
     if not 1 <= k <= 8:
         raise RetypeError("倍率は 1〜8 です")
     method = method or ("そのまま" if k == 1 else "kirei")
     if method not in METHODS:
         raise RetypeError(f"--method は {'・'.join(METHODS)} です")
+    if method != "kukkiri" and (strength != 100 or bokeh != "直す"):
+        raise RetypeError("--strength と --bokeh は、--method kukkiri と一緒に使います")
+    if clear and k == 1 and method in ("auto", "そのまま"):
+        raise RetypeError("--from は、拡大する時か、--method kirei・kukkiri と一緒に使います")
     if not spots:
         raise RetypeError("--box と --text で、描き直す所と正しい字を指定してください")
     fonts, lines, spread = fonts_in(font), [], []
@@ -521,14 +526,14 @@ def redraw(rgba: np.ndarray, spots, k: float = 1., method: str | None = None, fo
         got = together(pic, split(pic, box, len(rows), bool(way)), rows, fonts, blur, way)
         lines, spread = lines + got, spread + [blur] * len(got)
     size = (int(round(rgba.shape[1] * k)), int(round(rgba.shape[0] * k)))
-    if method == "kirei":
+    if method == "kirei" and not clear:
         from .kirei import enlarge
         big = enlarge(rgba, size)[0]
-    elif k == 1:
+    elif k == 1 and method in ("auto", "そのまま"):
         big = rgba.copy()
     else:
         from .draw.enlargefolder import one
-        big = one(rgba, k, "auto")[0]
+        big = one(rgba, k, "auto" if method == "そのまま" else method, strength=strength, bokeh=bokeh, clear=clear)[0]
     for q, blur in zip(lines, spread):
         big = draw(big, q, k, blur)
     return big, lines
@@ -537,15 +542,16 @@ def redraw(rgba: np.ndarray, spots, k: float = 1., method: str | None = None, fo
 def run_cli(a) -> int:
     from .crop import CropError, box_of
     from .draw import picfile as PF
-    from .draw.enlargefolder import FolderError
+    from .draw.enlargefolder import FolderError, pictures
     try:
-        if a.out.exists() and a.out.resolve() == a.item.resolve():
-            raise RetypeError("出力が元の絵と同じです。別の名前にしてください")
+        clear = [f for f, _ in pictures(a.clear)] if a.clear else None
+        if PF.covers([a.out], [a.item, *(clear or [])]):
+            raise RetypeError("出力が、元の絵か、はっきりした絵と同じです。別の名前にしてください")
         if len(a.box or []) != len(a.text or []):
             raise RetypeError("--box と --text は、同じ数だけ並べてください")
         rgba, info = PF.read(a.item)
         spots = [(box_of(b, rgba.shape[1::-1]), t) for b, t in zip(a.box or [], a.text or [])]
-        big, lines = redraw(rgba, spots, a.scale, a.method, a.font, {"縦": True, "横": False}.get(a.direction))
+        big, lines = redraw(rgba, spots, a.scale, a.method, a.font, {"縦": True, "横": False}.get(a.direction), a.strength, a.bokeh, clear)
         a.out.parent.mkdir(parents=True, exist_ok=True)
         PF.write(a.out, big, replace(info, note=NOTE if a.out.suffix.lower() in PF.NOTED else None, grown=info.grown * big.shape[1] / rgba.shape[1]))
     except (RetypeError, CropError, FolderError, PF.PicFileError, OSError) as error:
@@ -565,5 +571,8 @@ def arguments(p) -> None:
     p.add_argument("--text", action="append", help="そこに書いてある、正しい字。何行かある時は、行の切れ目に |（縦書きは右の行から）")
     p.add_argument("--scale", type=float, default=1., help="倍率（1〜8、既定 1：大きさはそのまま、字だけ描き直す）")
     p.add_argument("--method", choices=METHODS, help="字の外の描き方。省くと、1 倍はそのまま、拡大する時は kirei")
+    p.add_argument("--strength", type=float, default=100., help="--method kukkiri の、線を引き直す強さ（0〜100、既定 100）")
+    p.add_argument("--bokeh", choices=("直す", "残す"), default="直す", help="--method kukkiri の、最初からぼけている背景の扱い")
+    p.add_argument("--from", dest="clear", type=Path, nargs="+", metavar="はっきりした絵", help="同じ物を描いた、はっきりした絵。字のほかの細部を、そこから借りる")
     p.add_argument("--font", type=Path, help="使う書体のファイルか、フォルダ（省くと、この計算機に入っている書体から選ぶ）")
     p.add_argument("--direction", choices=("自動", "縦", "横"), default="自動", help="書く向き（既定：枠の形から決める）")

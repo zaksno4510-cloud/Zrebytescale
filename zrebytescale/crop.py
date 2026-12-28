@@ -132,12 +132,13 @@ def crop(rgba: np.ndarray, box: tuple[int, int, int, int], k: float, repair: str
 
 def run_cli(a) -> int:
     try:
-        if a.out.exists() and a.out.resolve() == a.item.resolve():
-            raise CropError("出力が元の絵と同じです。別の名前にしてください")
+        clear = [f for f, _ in pictures(a.clear)] if a.clear else None
+        if PF.covers([a.out], [a.item, *(clear or [])]):
+            raise CropError("出力が、元の絵か、はっきりした絵と同じです。別の名前にしてください")
         rgba, info = PF.read(a.item)
         box = box_of(a.box, rgba.shape[1::-1])
         k = a.width / box[2] if a.width else a.scale
-        big, told = crop(rgba, box, k, a.repair, a.method, a.strength, a.bokeh, [f for f, _ in pictures(a.clear)] if a.clear else None)
+        big, told = crop(rgba, box, k, a.repair, a.method, a.strength, a.bokeh, clear)
         a.out.parent.mkdir(parents=True, exist_ok=True)
         PF.write(a.out, big, replace(info, grown=info.grown * k))
     except (CropError, FolderError, PF.PicFileError, OSError) as error:

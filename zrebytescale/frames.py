@@ -61,7 +61,7 @@ def run(items, out, k: int = 2, at: int | None = None, whole: bool = False, near
     if not whole:
         if not PF.is_picture(out):
             raise FramesError("-o は、書く絵の名前にしてください（例 重ね.png）。全部のコマを作る時は --all")
-        if out.resolve() in {f.resolve() for f in files}:
+        if PF.covers([out], files):
             raise FramesError("-o が元の絵と同じです")
         at = len(files) // 2 if at is None else at
         if not 0 <= at < len(files):

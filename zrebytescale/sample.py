@@ -588,8 +588,8 @@ def run_cli(a) -> int:
     from .draw import picfile as PF
     from .draw.enlargefolder import FolderError
     try:
-        if a.out.exists() and a.out.resolve() in [q.resolve() for q in (a.item, *a.sample)]:
-            raise SampleError("出力が元の絵と同じです。別の名前にしてください")
+        if PF.covers([a.out], [a.item, *a.sample]):
+            raise SampleError("出力が、元の絵か見本と同じです。別の名前にしてください")
         if a.out.suffix.lower() not in PF.NOTED:
             raise SampleError(f"-o は {'・'.join(s[1:] for s in PF.NOTED)} のどれかにしてください（見本で描いたことを、絵のファイルに書き込みます）")
         rgba, info = PF.read(a.item)

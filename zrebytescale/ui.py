@@ -311,7 +311,7 @@ class Desk:
             else:
                 from PIL import Image
                 with Image.open(path) as im:
-                    i.size, i.grown = im.size, PF.grown(im)
+                    i.size, i.grown = PF.size(path), PF.grown(im)
         except (F.SkyFileError, PF.PicFileError, OSError, ValueError) as error:
             why = "ファイルを開く権限がありません" if isinstance(error, PermissionError) else "ファイルを読み込めません。壊れているか、対応していない形式です"
             if isinstance(error, (F.SkyFileError, PF.PicFileError)):
@@ -424,7 +424,7 @@ class Desk:
                     raise UiError("修復する文字の範囲を指定してください")
                 k = self._to4k(first.size) if much == "4K" else float(much)
                 job.title = f"{Path(first.name).stem}_文字修復{'' if much == '1' else label[len(METHODS[how]):]}.png"
-                job.command = ["letter", str(first.path), "-o", str(room / job.title), "--box=" + ",".join(map(str, box)), "--text=" + text, "--scale", f"{k:g}"] + ([] if much == "1" else ["--method", "auto" if how == "auto" else "kirei"])
+                job.command = ["letter", str(first.path), "-o", str(room / job.title), "--box=" + ",".join(map(str, box)), "--text=" + text, "--scale", f"{k:g}"] + ([] if k == 1 else more)      # 等倍では、字のほかは変えない
                 job.box = None                                            # 仕上がりは、絵の全体
             elif box and one:
                 k = float(much) if much != "4K" else self._to4k(box[2:])

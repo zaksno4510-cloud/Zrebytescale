@@ -11,6 +11,7 @@ import numpy as np
 
 from . import __version__
 from . import skyfile as F
+from .draw import picfile as PF
 from .frames import _order
 from .sky import stack
 from .skyread import SkyError
@@ -192,8 +193,7 @@ def run(items, out, k: int = 2, at: int | None = None, dark=None, flat=None, bia
     if out.suffix.lower() not in OUT:
         raise SkyError(f"-o は、{'・'.join(s[1:] for s in OUT)} のどれかの名前にしてください（おすすめは fits）")
     beside = {"stars": out.with_name(out.stem + "_星.csv"), "look": out.with_name(out.stem + "_見る用.png"), "frames": out.with_name(out.stem + "_写真ごと.csv")}
-    mine = {p.resolve() for p in files} | {p.resolve() for q in (dark, flat, bias) if q for p in gather(q)}
-    if {p.resolve() for p in (out, *beside.values())} & mine:
+    if PF.covers([out, *beside.values()], [*files, *(p for q in (dark, flat, bias) if q for p in gather(q))]):
         raise SkyError("-o が元の写真と同じです。別の名前にしてください")
     if k not in (1, 2, 3):
         raise SkyError("--scale は 1・2・3 のどれかです")
