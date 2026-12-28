@@ -365,7 +365,12 @@ class _Row:
         cut, then = was.get("cut", s.row[i][0]), was.get("beside")
         if not then:                                      # 見た物の記録が無い（前の版）：ひとりきりで作った絵だけは、変わりようがない
             return len(s.row) == 1 and "cut" not in was
-        return s.seen(i, cut, then["ahead"]) == then and s.starts(s.at[cut]) and (then["ahead"] >= AFTER or s.starts(i + then["ahead"] + 1))
+        end = i + then["ahead"] + 1
+        if s.seen(i, cut, then["ahead"]) != then:
+            return False
+        if "cut" not in was:                              # 連番としてまとめて直せず、1 枚だけで作った絵：前後の並びが、その時のままか
+            return was.get("after") == (s.row[i - 1][3] if i else None) and (then["ahead"] >= AFTER or end == len(s.row))
+        return s.starts(s.at[cut]) and (then["ahead"] >= AFTER or s.starts(end))
 
 
 def _follow(row: list, made: dict, k: float, jobs: int | None, how: dict, good, bad, say) -> None:
@@ -495,7 +500,7 @@ def _run(items, out, scale: float | None = 2.0, height: int | None = None, metho
         if name in where and not more:
             r, i = where[name]
             row["beside"] = r.seen(i, row.get("cut", name))
-            if row.get("cut") == name and i:
+            if row.get("cut", name) == name and i:
                 row["after"] = r.row[i - 1][3]
         record["pictures"][name] = row
         rows[name] = {"name": name, **row, **more}

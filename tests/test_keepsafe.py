@@ -125,6 +125,27 @@ def test_a_record_that_does_not_say_what_was_leaned_on_is_not_trusted(row):
     assert row.run()[:6] == [0, 1, 2, 3, 4, 5]
 
 
+def test_frames_made_one_by_one_are_kept_too(tmp_path, monkeypatch):
+    """連番としてまとめて直せなかった時の、1 枚ずつ作った絵"""
+    from zrebytescale import film
+
+    def fails(*a, **k):
+        raise ValueError("直せない")
+        yield
+    r = Row(tmp_path)
+    with monkeypatch.context() as m:
+        m.setattr(film, "enlarge", fails)
+        for n in range(3):
+            r.place(n, pic(n))
+        assert r.run() == [0, 1, 2] and r.run() == []
+        r.place(3, pic(3))
+        assert r.run() == [0, 1, 2, 3] and r.run() == []
+        r.place(0, pic(10))
+        assert r.run() == [0, 1]                                         # 前のコマが変わった物も
+    (tmp_path / "絵" / "c001.png").unlink()
+    assert 0 in r.run() and r.run() == []
+
+
 # ── メモリと明るさ ─────────────────────────────
 def test_pictures_are_not_all_held_at_once(tmp_path, monkeypatch):
     for i in range(12):
