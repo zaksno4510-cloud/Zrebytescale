@@ -359,3 +359,38 @@ def test_differences_are_mended_when_asked(page):
         job = page.job({"tab": "finish", "method": "kirei", "scale": "2", "fit": True, "unshake": True, **more})
         assert job["state"] == "完了", job
         assert all((n in page.desk.jobs[job["id"]].command) == ("text" not in more) for n in ("--fit", "--unshake"))
+
+
+def test_the_shake_can_be_set_by_hand_while_looking(page):
+    a = np.full((300, 420, 3), 225, np.uint8)
+    for x, y in ((300, 200), (316, 210), (330, 196)):                                                       # 細かい物は、右下にだけある
+        cv2.circle(a, (x, y), 5, (40, 60, 150), 2, cv2.LINE_AA)
+    a = cv2.filter2D(a, -1, np.full((1, 5), .2, np.float32))
+    i = page.up("finish", "ぶれ.png", png(a))[1]["ids"][0]
+    at = page.ask(f"/api/busiest?i={i}")[1]
+    assert abs(at["x"] - 315) < 40 and abs(at["y"] - 202) < 40
+
+    def tuned(v, box=(250, 150, 120, 100), i=i):
+        code, body, head = page.raw("GET", "/api/tuned?" + "&".join(f"{k}={n}" for k, n in zip("xywh", box)) + f"&i={i}&v={quote(v)}")
+        return code, cv2.imdecode(np.frombuffer(body, np.uint8), 1)[..., ::-1] if code == 200 else json.loads(body)["error"]
+
+    code, near = tuned("5,0,2")
+    assert code == 200 and near.shape == (100, 120, 3)
+    from zrebytescale.shake import unshaken
+    whole = unshaken(a, hand="5,0,2")[0][150:250, 250:370]
+    assert np.abs(np.int16(whole) - near).mean() < 1 < np.abs(np.int16(a[150:250, 250:370]) - near).mean()           # 試しに見せる絵は、実行した時と同じ
+    assert tuned("5,0,2", (-50, -50, 9000, 9000))[1].shape == (300, 420, 3)                                      # はみ出した所は、絵の中だけ
+    assert tuned("500,0")[0] == 400 and "長さ,向き" in tuned("500,0")[1]
+    b = page.up("finish", "透明.png", png(drawn()))[1]["ids"][0]
+    for more in ({}, {"box": [250, 150, 100, 100]}):
+        job = page.job({"tab": "finish", "method": "kirei", "scale": "1", "items": [i], "shake": "5,0,2", "unshake": True, **more})
+        assert job["state"] == "完了" and "--shake=5,0,2" in page.desk.jobs[job["id"]].command and "--unshake" not in page.desk.jobs[job["id"]].command, job
+    assert "1 件ずつ" in page.ask("/api/run", {"tab": "finish", "method": "kirei", "scale": "1", "items": [i, b], "shake": "5,0,2"})[1]["error"]
+    assert page.ask("/api/run", {"tab": "finish", "method": "kirei", "scale": "1", "items": [i], "shake": "5;rm"})[0] == 400
+
+
+def test_a_large_view_is_tried_at_a_smaller_size(page, monkeypatch):
+    monkeypatch.setattr(ui, "TRIED", 5000)
+    i = page.up("finish", "a.png", png(drawn(side=200)))[1]["ids"][0]
+    body = page.raw("GET", f"/api/tuned?i={i}&x=0&y=0&w=200&h=200&v=4,0")[1]
+    assert 50 < cv2.imdecode(np.frombuffer(body, np.uint8), 1).shape[0] < 80

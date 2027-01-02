@@ -4,6 +4,7 @@ import sys
 from functools import lru_cache
 from pathlib import Path
 
+import cv2
 import numpy as np
 import pytest
 from PIL import Image
@@ -156,6 +157,51 @@ def test_the_folder_undoes_it_when_asked_and_keeps_the_original(tmp_path, monkey
     assert "手ぶれを戻した：長さ 9.0 px" in capsys.readouterr().out and not (tmp_path / "c_由来.png").exists()
     c = np.asarray(Image.open(tmp_path / "c.png").convert("RGB").resize((80, 80), Image.Resampling.BOX))
     assert near(c, true[60:140, 60:140]) > near(pic[60:140, 60:140], true[60:140, 60:140]) + 3
+
+
+@pytest.mark.parametrize("light, end", ((False, ",絵"), (True, "")))
+def test_a_short_shake_is_undone_when_the_length_and_angle_are_given(light, end):
+    big = compare.drawn("kao", 3)
+    pic, true = B.short(big, 4, light, 1), compare.u8(hard.shrink(big, B.U))
+    out, told = K.unshaken(pic, hand="4,35" + end)
+    assert told["shake"]["hand"] and told["shake"]["length"] == 4 and told["shake"]["angle"] == 35 and "決めた通りに" in K.told(told["shake"])
+    assert near(out, true) > near(pic, true) + 1
+    assert np.abs(np.int16(K.unshaken(pic, hand="4,215" + end)[0]) - out).max() <= 1                            # 逆向きは、同じぶれ
+    assert near(K.unshaken(pic, hand="5,45" + end)[0], true) > near(pic, true)                                # 少しずれても、悪くならない
+
+
+def test_a_short_shake_in_a_large_photo_is_not_shrunk_away():
+    assert K.shrunk(K.by_hand("5,0", (3000, 4000)), 3000, 4000) == 1
+    assert K.shrunk(K.by_hand("16,0", (3000, 4000)), 3000, 4000) == 2
+    assert K.shrunk(K.by_hand("90,0", (3000, 4000)), 3000, 4000) == 4
+
+
+@pytest.mark.parametrize("bad", ("", "5", "x,3", "0,3", "101,3", "5,nan", "5,3,0", "5,3,9", "5,3,2,1", "5,3,油絵", "絵"))
+def test_a_length_and_angle_that_make_no_sense_are_refused(bad):
+    with pytest.raises(K.HandError, match="長さ,向き"):
+        K.by_hand(bad, (10, 10))
+
+
+def test_the_commands_take_the_length_and_angle(tmp_path, capsys):
+    (tmp_path / "in").mkdir()
+    a = compare.u8(cv2.GaussianBlur(np.float32(np.random.default_rng(0).integers(0, 2, (12, 12, 3)).repeat(8, 0).repeat(8, 1) * 200 + 20), (0, 0), 1))
+    Image.fromarray(a).save(tmp_path / "in/a.png")
+    Image.fromarray(np.dstack([a, np.full((96, 96), 90, np.uint8)])).save(tmp_path / "in/b.png")
+    run = ["folder", str(tmp_path / "in"), "-o", str(tmp_path / "out"), "--same-size", "--method", "kirei"]
+    assert main([*run, "--shake", "4,30"]) == 0
+    text = capsys.readouterr().out
+    assert "決めた通りに戻した：長さ 4.0 px・向き 30" in text and "透明な所のある絵の手ぶれは、戻せません" in text
+    assert json.loads((tmp_path / "out" / E.RECORD).read_text("utf-8"))["settings"]["unshake"] == "4,30"
+    one = (tmp_path / "out/a.png").read_bytes()
+    assert main([*run, "--shake", "4,120"]) == 0 and (tmp_path / "out/a.png").read_bytes() != one                # 設定が変われば、作り直す
+    capsys.readouterr()
+    crop = ["crop", str(tmp_path / "in/a.png"), "-o", str(tmp_path / "c.png"), "--box", "10,10,50,50", "--scale", "1"]
+    assert main([*crop, "--shake", "4,30"]) == 0 and "決めた通りに" in capsys.readouterr().out
+    for bad in ([*run, "--shake", "4"], [*crop, "--shake", "500,1"]):
+        assert main(bad) == 2 and "長さ,向き" in "".join(capsys.readouterr())
+    for both in (run, crop):
+        with pytest.raises(SystemExit):
+            main([*both, "--unshake", "--shake", "4,30"])
 
 
 def test_numbered_pictures_are_undone_too(tmp_path, monkeypatch):

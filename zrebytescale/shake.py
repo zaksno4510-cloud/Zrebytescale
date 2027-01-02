@@ -30,6 +30,10 @@ from .stack import noise_of
 HELP = ("カメラの手ぶれで流れた絵や写真を、拡大の前に戻す。ぶれの向きと長さは、絵から読む（写真では、カメラの回りによる、場所ごとの違いも）。"
         "ぶれていない絵・はっきり言えない絵・動いた物だけが流れた絵は、そのまま。1 枚に 10 秒〜1 分ほど余分にかかる。戻した絵には、--map の地図は作れない")
 
+HAND = ("向きと長さを自分で決めて、手ぶれを戻す：長さ（px）,向き（度。0：横、90：縦、45：右下がり）。例 --shake 5,30。短くて --unshake では見つからないぶれに。長すぎると、かえって乱れるので、短い方から試す。"
+        "3 つ目は、ざらつきの抑え方（1〜8、既定 2。ざらついた写真や、画面を撮った写真は 3 くらい。例 --shake 5,30,3）。描いた絵に、加工で付いたぶれは、終わりに ,絵 を付ける（--shake 5,30,絵）。"
+        "画面（zrebytescale ui）では、見ながら合わせられる")
+
 CELL = 1024                              # px：大きい絵を、分けて戻す時の一辺
 SIDE, FEW, LEAST = 256, 160, 96          # px：ぶれを読む所の大きさ・出発点をしぼる時の大きさ・読める絵のいちばん小さい辺
 MANY = 12                                # 道のりの点と点の間を、いくつに分けて足すか
@@ -37,6 +41,7 @@ POINTS, TIP = 6, .5                      # 道のりの点の数。px：道の�
 TIPS = .5, .8, 1.2, 1.7, 2.3             # px：ぶれのほかに、全体のぼけがある時の太さ
 LENGTHS = 3., 5., 7., 10., 14., 19., 25.                                   # px：直線の候補の長さ
 PAD = 20                                 # px：絵の外側に見込む幅
+FARTHEST = 100                           # px：人が決められる長さの上限
 LONGEST, SHORTEST = 30., 2.              # px：読む道のりの長さの上限、これより短ければ、ぶれとは見なさない
 WEAK = 6.                                # 0〜255：これより弱い傾きが多いほど、すっきりしていない
 NUDGE = .8                               # px：谷の鋭さを見る時に、道のりの端を動かす長さ
@@ -51,6 +56,8 @@ TONE = 2.2                               # 写真：光の量と画像の数の�
 CAMERA, FLATS = 2., (.2, .06)            # 写真に見込む雑音の下限（0〜255）。戻す時に、面を平らにする強さ（描いた絵, 写真）
 PATCH, SPOTS, REACH = 200, 14, 14        # 写真：広がりを起こす所の一辺・1 つの設定で見る数・広がりの半径
 VOTES = (1., 1., .006), (1., 1., .02), (1., 1., .002), (1.5, 1., .006), (.7, 1., .006), (1., .75, .006)                 # 起こし方：ならす強さ・一辺の割合・縁のきびしさ
+SMOOTH = 2.                              # 人が決めて戻す時の、ざらつきの抑え方の既定（向きや長さが少しずれても、乱れにくい値）
+HELD = 8                                 # px：人が決めたぶれを戻す時、写真を、ぶれがこれより短くなるまでは小さくしない
 LONG = 1000                              # px：写真を読む時の長い辺（大きい絵は、ここまで小さくして読む）
 PLENTY = .03                             # これより当たれば、光の量での読み直しはしない
 TRUE, CLEARER, HALF = .002, .01, .4      # 手ぶれと言うのに要る、半分の場所から残りの場所を当てる力（全方向のぼけと見た時との差）・戻した絵のすっきり度の伸び・合う場所の割合
@@ -153,6 +160,8 @@ class Shake:
     shape: tuple = (1, 1)  # 絵の高さと幅（px）
     sure: bool = True      # 手ぶれと言い切れるか
     told: float = 0.       # 半分の場所から、残りの場所を当てる力
+    hand: bool = False     # 人が決めた
+    smooth: float = 1.     # 雑音を、読んだ値の何倍と見込むか（大きいほど、ざらつきやさざ波が出ないが、ぼけが残る）
 
     @property
     def path(s) -> np.ndarray:
@@ -191,7 +200,7 @@ class Shake:
 
     def dict(s) -> dict:
         q = s.lengths
-        return {"length": float(np.round(q.mean(), 1)), "angle": int(np.round(s.angle)) % 180, "light": s.light, **({"least": float(np.round(q.min(), 1)), "most": float(np.round(q.max(), 1))} if s.move.shape[1] > 2 else {})}
+        return {**({"hand": True} if s.hand else {}), "length": float(np.round(q.mean(), 1)), "angle": int(np.round(s.angle)) % 180, "light": s.light, **({"least": float(np.round(q.min(), 1)), "most": float(np.round(q.max(), 1))} if s.move.shape[1] > 2 else {})}
 
 
 @lru_cache(8)
@@ -679,15 +688,22 @@ def _camera(f: np.ndarray, say=None, lit: bool = False, votes: tuple = VOTES) ->
     return got if len(hit) * len(VOTES) >= ENOUGH * len(votes) else None
 
 
-def steady(pic: np.ndarray, shake: Shake, noise: float | None = None, flat: float | None = None) -> np.ndarray:
-    """pic（RGB、0〜255）から、ぶれだけを戻した絵（float32。大きさは同じ）。分けて解いて、重なりでなめらかにつなぐ"""
+def shrunk(shake: Shake, h: int, w: int) -> float:
+    """写真のぶれを、何分の 1 の大きさで戻すか"""
+    k = max(1., max(h, w) / LONG)
+    return min(k, max(1., shake.length / HELD)) if shake.hand else k                 # 人が決めた短いぶれは、小さくすると消えてしまう：ぶれが HELD px より短くならない所まで
+
+
+def steady(pic: np.ndarray, shake: Shake, noise: float | None = None, flat: float | None = None, small: float | None = None) -> np.ndarray:
+    """pic（RGB、0〜255）から、ぶれだけを戻した絵（float32。大きさは同じ）。分けて解いて、重なりでなめらかにつなぐ。small：写真を、何分の 1 にして解くか（省くと自分で決める）"""
     f = np.float32(pic[..., :3])
     h, w = f.shape[:2]
-    noise, flat = max(float(noise or noise_of(f)), CAMERA if shake.light else QUIET), flat or FLATS[shake.light]
-    k = max(1., max(h, w) / LONG)
+    noise, flat = max(float(noise or noise_of(f)), CAMERA if shake.light else QUIET) * shake.smooth, flat or FLATS[shake.light]
+    shake = replace(shake, smooth=1.)
+    k = small or shrunk(shake, h, w)
     if shake.light and k > 1:                                                      # 写真：読んだ大きさで戻し、それより細かい所（手ぶれで消えているか、雑音）は、元の写真のまま足す
-        small = _small(f, k)
-        return np.clip(f + cv2.resize(steady(small, replace(shake.scaled(1 / k), shape=small.shape[:2]), noise, flat) - small, (w, h), interpolation=cv2.INTER_CUBIC), 0, 255)
+        less = _small(f, k)
+        return np.clip(f + cv2.resize(steady(less, replace(shake.scaled(1 / k), shape=less.shape[:2]), noise, flat, 1.) - less, (w, h), interpolation=cv2.INTER_CUBIC), 0, 255)
     cell = max(ceil(max(h, w) / 8), 128) if shake.move.shape[1] > 2 else CELL     # 場所で変わるぶれは、細かく分ける
     over = cell // 2 if shake.move.shape[1] > 2 else 0                             # となりと、なめらかに混ぜる幅
     cells = [(j, i) for j in range(-over // 2, h, cell) for i in range(-over // 2, w, cell)]
@@ -747,10 +763,33 @@ def _solved(f, path, noise, flat, p, size):
     return X[own]
 
 
-def unshaken(rgba: np.ndarray, hard: bool = False) -> tuple[np.ndarray, dict]:
+class HandError(ValueError):
+    pass
+
+
+def by_hand(text: str, shape: tuple) -> Shake:
+    """「長さ,向き」から。後ろに、ざらつきの抑え方（数）と、「絵」を足せる"""
+    try:
+        q = [v.strip() for v in str(text).split(",")]
+        drawn = len(q) > 2 and q[-1] == "絵"
+        long, turn, *rest = map(float, q[:-1] if drawn else q)
+        smooth, = rest or [SMOOTH]
+        if not (1 <= long <= FARTHEST and np.isfinite(turn) and 1 <= smooth <= 8):
+            raise ValueError
+    except ValueError:
+        raise HandError(f"--shake は「長さ,向き」です（長さは 1〜{FARTHEST} px、向きは度。例 5,30。3 つ目は、ざらつきの抑え方 1〜8。描いた絵は、終わりに ,絵）") from None
+    a = np.radians(turn % 180)
+    return Shake(np.linspace(-.5, .5, POINTS)[:, None] * long * np.float64([[np.cos(a), np.sin(a)]]), TIP, 0., not drawn, tuple(shape[:2]), hand=True, smooth=smooth)
+
+
+def unshaken(rgba: np.ndarray, hard: bool = False, hand: str | None = None) -> tuple[np.ndarray, dict]:
     """(ぶれを戻した RGBA（ぶれていなければ、渡された絵そのもの）, {"shake": 読んだぶれ。無ければ None})。hard：色数の決まった絵
-    色数の決まった絵と、透明な所のある絵は、写した物ではないので、見ない"""
-    got = None if hard or rgba.shape[2] == 4 and rgba[..., 3].min() < 255 else read(rgba)
+    色数の決まった絵と、透明な所のある絵は、写した物ではないので、見ない。hand：人が決めた長さと向き（読まずに、その通りに戻す）"""
+    clear = rgba.shape[2] == 4 and rgba[..., 3].min() < 255
+    if hand:
+        got = None if clear else by_hand(hand, rgba.shape)
+    else:
+        got = None if hard or clear else read(rgba)
     if got is None:
         return rgba, {"shake": None}
     out = steady(rgba, got)
@@ -758,9 +797,11 @@ def unshaken(rgba: np.ndarray, hard: bool = False) -> tuple[np.ndarray, dict]:
     return np.dstack([out, rgba[..., 3:]]), {"shake": got.dict()}
 
 
-def told(shake: dict | None, maps: bool = False) -> str:
-    """人への言葉。maps：由来の地図を頼まれている"""
+def told(shake: dict | None, maps: bool = False, hand: bool = False) -> str:
+    """人への言葉。maps：由来の地図を頼まれている。hand：人が決めた長さと向きで戻すように頼まれている"""
+    if not shake and hand:
+        return "透明な所のある絵の手ぶれは、戻せません"
     if not shake:
         return "手ぶれは見つかりませんでした"
     wide = f"（場所により {shake['least']}〜{shake['most']}）" if "least" in shake else ""
-    return f"手ぶれを戻した：長さ {shake['length']} px{wide}・向き {shake['angle']}°" + ("。ぶれたままの元の絵とは比べられないので、由来の地図は作りません" if maps else "")
+    return f"手ぶれを{'、決めた通りに' if shake.get('hand') else ''}戻した：長さ {shake['length']} px{wide}・向き {shake['angle']}°" + ("。ぶれたままの元の絵とは比べられないので、由来の地図は作りません" if maps else "")

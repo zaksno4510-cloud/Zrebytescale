@@ -40,7 +40,11 @@ input = sampled( blurred( moved( unknown picture ) ) ) + noise
 
 For the first reading, a last check looks for what the movement must have erased: at the same fineness, detail along the movement has to be much weaker than detail across it. A sharp picture with a repeating pattern (cloth) fails this check.
 
-If neither is certain, the picture is left alone. There is no origin map for a picture whose shake was undone, because the shaken input cannot be compared with the result.
+If neither is certain, the picture is left alone.
+
+**`--shake LENGTH,ANGLE[,SMOOTHING][,絵]`** (`folder`, `crop`; in the browser page with a live preview) — The same repair without the reading, for short shakes that leave too little to read. The path is a straight line. The noise is assumed to be SMOOTHING times what was measured (2 if not given): more hides ripples and grain, and hides errors in length and angle, but leaves more blur. Photos are undone in light; with `絵` ("drawing"), in the numbers of the file. Large photos are not shrunk so far that the shake would become shorter than 8 px. The preview runs the same repair on the visible part only.
+
+There is no origin map for a picture whose shake was undone, because the shaken input cannot be compared with the result.
 
 **`--from`** — Registers a sharp picture of the same thing onto the blurred one (shift, rotation, scale, local bending), measures which blur makes them equal, matches brightness and colour, and copies detail only where the blurred sharp picture agrees with the input.
 

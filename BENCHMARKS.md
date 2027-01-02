@@ -82,15 +82,15 @@ What this shows:
 
 ### Blurs that are not a bell curve: a known weakness
 
-Zrebytescale reads every blur as a bell curve (Gaussian), the same in all directions. This test uses other shapes: an out-of-focus disc (radius 1.5 input px) and camera shake along a line (4 input px). 9 pictures, `python bench/compare.py blurs`. Edge PSNR, average of all 9; Richardson-Lucy is told the exact shape.
+Zrebytescale reads every blur as a bell curve (Gaussian), the same in all directions. This test uses other shapes: an out-of-focus disc (radius 1.5 input px) and camera shake along a line (4 input px). 9 pictures, `python bench/compare.py blurs`. Edge PSNR, average of all 9; Richardson-Lucy is told the exact shape, `--shake` the length and angle.
 
-| Blur | bicubic | unsharp mask* | Richardson-Lucy* | auto | kirei | kukkiri | kirei `--unshake` |
-|---|---|---|---|---|---|---|---|
-| out of focus | 16.5 | 17.7 | **18.4** | 16.5 | 17.9 | 18.0 | 17.9 |
-| camera shake | 16.0 | 16.2 | **18.3** | 16.0 | 15.8 | 15.9 | 16.1 |
+| Blur | bicubic | unsharp mask* | Richardson-Lucy* | auto | kirei | kukkiri | kirei `--unshake` | kirei `--shake` (0.18.0) |
+|---|---|---|---|---|---|---|---|---|
+| out of focus | 16.5 | 17.7 | **18.4** | 16.5 | 17.9 | 18.0 | 17.9 | |
+| camera shake | 16.0 | 16.2 | 18.3 | 16.0 | 15.8 | 15.9 | 16.1 | **19.2** |
 
 - Out of focus: `kirei` gains 1.5 dB over plain enlargement and is 0.5 dB behind Richardson-Lucy, which knows the true blur.
-- **A shake as short as this one (4 px) is not repaired.** `--unshake` (0.17.0) recognised it in 1 of the 9 pictures and left the other 8 alone; without it, `kirei` is on average 0.1 dB *worse* than plain enlargement. If you know the direction and length of a short shake, a deconvolution tool is the better choice. Longer shake is the next table.
+- **A shake as short as this one (4 px) is not repaired by itself.** `--unshake` (0.17.0) recognised it in 1 of the 9 pictures and left the other 8 alone; without it, `kirei` is on average 0.1 dB *worse* than plain enlargement. Set by hand (`--shake`, or the live preview of `zrebytescale ui`), it is: +3.2 dB with the right values. What small errors cost is shown below. Longer shake is the next table.
 
 ### Camera shake (`--unshake`)
 
@@ -106,6 +106,16 @@ Nothing but the picture is given: direction, length and curve of the shake are r
 | not shaken, blurred 2 px, JPEG | 10 | 15.9 | 15.9 | | 0 |
 
 - "Repaired" counts the pictures in which the shake was recognised with certainty. The others are returned as they were. None of the 55 pictures became worse, and no unshaken picture was mistaken for a shaken one. One sharp picture of cloth was mistaken at first; the check that now prevents this was added because of it, so that row is not an independent test. Apart from this table, 12 more sharp pictures of cloth and patterns were all left alone.
+- Shorter shakes are usually not recognised. They can be set by hand (`--shake`, 0.18.0). `python bench/shake.py --hand --seed 104`, 10 pictures per row, smoothing 2 (the default); "missed" is 20 % too long and 10 degrees off:
+
+  | Short shake | shaken | `--shake`, right | `--shake`, missed |
+  |---|---|---|---|
+  | drawing, 3 px | 20.2 | **24.4** | 22.9 |
+  | photo, 3 px | 18.5 | **20.0** | 19.9 |
+  | drawing, 6 px | 17.1 | **21.7** | 18.5 |
+  | photo, 6 px | 16.1 | **18.1** | 17.5 |
+
+  With smoothing 1 the right values gain another 1.6 to 2.7 dB, but errors cost more: at 6 px, 7 of 10 drawings became worse than the shaken picture when missed (with smoothing 2: 1 of 10).
 - **Small letters usually stay unreadable**, even when the smear is gone: their strokes had already run into each other.
 - Tried on 7 shaken photos of a screen, taken with a phone [private pictures]: in 1 some of the lines became readable, with ghosts and ripples around them, 2 became clearer without becoming readable, 4 were left alone (short shake, or a turn around a sharp centre).
 

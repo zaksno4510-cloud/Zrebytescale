@@ -21,6 +21,7 @@ from . import borrow, kirei, origin
 from .draw import picfile as PF
 from .draw.enlargefolder import BOKEH, FROM, REDRAWN, STEP, FolderError, one, pictures, repaired
 from .kirei import NEAR, further
+from .shake import HAND, HandError, by_hand
 from .shake import HELP as SHAKES
 from .shake import told as shaken
 from .shake import unshaken
@@ -141,23 +142,25 @@ def run_cli(a) -> int:
         clear = [f for f, _ in pictures(a.clear)] if a.clear else None
         if PF.covers([a.out, *([origin.beside(a.out)] if a.map else [])], [a.item, *(clear or [])]):
             raise CropError("出力が、元の絵か、はっきりした絵と同じです。別の名前にしてください")
+        if a.shake:
+            by_hand(a.shake, (1, 1))
         rgba, info = PF.read(a.item)
         box = box_of(a.box, rgba.shape[1::-1])
         k = a.width / box[2] if a.width else a.scale
-        rgba, shook = unshaken(rgba, PF.hard(rgba) is not None) if a.unshake else (rgba, {})           # ぶれは、切り抜く前の絵の全体から読む
+        rgba, shook = unshaken(rgba, PF.hard(rgba) is not None, a.shake) if a.unshake or a.shake else (rgba, {})           # ぶれは、切り抜く前の絵の全体から読む
         big, told = crop(rgba, box, k, a.repair, a.method, a.strength, a.bokeh, clear, a.fit)
         a.out.parent.mkdir(parents=True, exist_ok=True)
         PF.write(a.out, big, replace(info, grown=info.grown * k))
         o = origin.trace(rgba, big, clear=clear, box=box, steps=STEP if told.get("way") == "色数のまま" and k > 1 else 0.) if a.map and not shook.get("shake") else None
         if o:
             o.write(origin.beside(a.out))
-    except (CropError, FolderError, PF.PicFileError, OSError) as error:
+    except (CropError, FolderError, HandError, PF.PicFileError, OSError) as error:
         print(f"crop: {error}")
         return 2
     mended = "・".join(n for n, on in (("雑音をならした", told.get("denoise")), ("ぼけを戻した", told.get("unblur"))) if on)
     print(f"{box[2]}×{box[3]} → {big.shape[1]}×{big.shape[0]} px（{k:.2f} 倍{'、' + mended if mended else ''}）　→ {a.out}")
     if shook:
-        print(shaken(shook["shake"], a.map))
+        print(shaken(shook["shake"], a.map, bool(a.shake)))
     if a.fit:
         print(f"元の絵に合わせて直した所：{told.get('fitted', 0):.1%}")
     if o:
@@ -180,7 +183,9 @@ def arguments(p) -> None:
     how.add_argument("--width", type=int, help="仕上がりの幅（px）。--scale の代わり")
     p.add_argument("--repair", choices=("自動", "しない"), default="自動", help="自動（既定）：雑音・ぼけを測り、傷んでいる時だけ直す（--method kirei・kukkiri は、いつも自分で決める）")
     p.add_argument("--method", choices=METHODS, default="auto", help="auto（既定）：元に忠実に。kirei：アニメ絵のぼけ・にじんだ色・小さな字を直し、線を細く濃く入れて、きれいにする。kukkiri：さらに、線を 1 本ずつ引き直し、最初からぼけている背景も直して、くっきりさせる")
-    p.add_argument("--unshake", action="store_true", help=SHAKES)
+    shakes = p.add_mutually_exclusive_group()
+    shakes.add_argument("--unshake", action="store_true", help=SHAKES)
+    shakes.add_argument("--shake", metavar="長さ,向き", help=HAND)
     p.add_argument("--fit", action="store_true", help=origin.MENDS)
     p.add_argument("--map", action="store_true", help=origin.HELP)
     p.add_argument("--from", dest="clear", type=Path, nargs="+", metavar="はっきりした絵", help=FROM)

@@ -25,6 +25,7 @@ Zrebytescale is a non-generative image restoration and super-resolution tool wri
 | Record, pixel by pixel, what comes from the input and what was added | `--map` (with `folder`, `crop`, `letter`, `sample`) | the input and the result | draws nothing, only reports |
 | Repair only the places that contradict the input | `--fit` (with `folder`, `crop`) | the input and the result | no |
 | Undo camera shake before enlarging | `--unshake` (with `folder`, `crop`) | one picture or a folder | no |
+| Undo a short shake, set by hand with a live preview | `--shake LENGTH,ANGLE`, or the browser page (`ui`) | one picture at a time in the page | no |
 | Redraw unreadable text that you type in | `letter` | one picture and the text | only your text |
 | Combine hand-held photos into one finer photo | `stack` | several photos | no, with `--no-draw` |
 | Stack deep-sky photos: stars, nebulae, mosaics | `sky` | FITS, 16-bit TIFF/PNG, SER, raw Bayer | **no** |
@@ -44,7 +45,7 @@ Compared with other open-source, non-AI tools on synthetic pictures whose answer
 | 16 photos of a night sky, 132 stars | 77 found, 2.5 false (drizzle + sep) | **86 found, 0 false** (`sky`) |
 | 200 frames of a planet or the Moon (PSNR against the ideal telescope image) | 36.1 dB (PlanetarySystemStacker, sharpening tuned on other videos) | **43.5 dB** (`moon`; 42.1 dB with 0.13.0, which was tuned without these videos) |
 
-It is not better everywhere: camera shake is repaired only when you ask for it (`--unshake`) and very strong shake stays unreadable, `auto` does not remove blur, and on JPEG-damaged leaves and cloth a well-tuned deconvolution is slightly closer.
+It is not better everywhere: camera shake is repaired only when you ask for it (`--unshake`, or `--shake` for short shakes) and very strong shake stays unreadable, `auto` does not remove blur, and on JPEG-damaged leaves and cloth a well-tuned deconvolution is slightly closer.
 
 All conditions, the losses as well as the wins, and how to repeat the measurements: [BENCHMARKS.md](https://github.com/zaksno4510-cloud/Zrebytescale/blob/main/BENCHMARKS.md).
 
