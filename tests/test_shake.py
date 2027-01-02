@@ -98,6 +98,20 @@ def test_a_picture_in_which_only_a_part_moved_is_left_alone():
     assert K.read(pic) is None
 
 
+def test_a_movement_must_have_erased_what_it_erases():
+    pic, sharp, path = scene("iro", "l9")
+    move = K.Shake(path[::6], K.TIP, 0)
+    assert K._lost(np.float32(pic), move) < K.LOST - .5
+    cloth = compare.u8(hard.shrink(compare.drawn("nuno", 104), B.U))                 # 繰り返しの模様は、手ぶれと読み違えやすい
+    for a in (sharp, cloth):
+        assert K._lost(np.float32(a), move) > K.LOST + .2
+
+
+@pytest.mark.slow
+def test_sharp_cloth_is_not_called_shaken():
+    assert K.read(B.shaken(compare.drawn("nuno", 104), "no", 104)[0]) is None
+
+
 def test_cels_and_cutouts_are_not_looked_at(monkeypatch):
     monkeypatch.setattr(K, "read", lambda *_: pytest.fail("見ている"))
     a = np.dstack([scene("kao", "l9")[0], np.full((240, 240), 255, np.uint8)])
