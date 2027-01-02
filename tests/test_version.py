@@ -13,8 +13,8 @@ from pathlib import Path
 import zrebytescale
 from zrebytescale.draw.enlargefolder import VERSION
 
-KNOWN = (12, "da3faef0577cd5ff")
-OTHERS = {"__init__.py", "__main__.py", "camera.py", "camrun.py", "cli.py", "crop.py", "moon.py", "moonrun.py", "origin.py", "proof.py", "retype.py", "sample.py", "seeing.py", "sky.py", "skyfile.py", "skylist.py", "skymatch.py", "skyread.py", "skyrun.py", "skysolve.py", "ui.py"}          # folder・stack の絵には関わらない
+KNOWN = (12, "47a78ae84e439e6c")
+OTHERS = {"__init__.py", "__main__.py", "camera.py", "camrun.py", "cli.py", "crop.py", "moon.py", "moonrun.py", "proof.py", "retype.py", "sample.py", "seeing.py", "sky.py", "skyfile.py", "skylist.py", "skymatch.py", "skyread.py", "skyrun.py", "skysolve.py", "ui.py"}          # folder・stack の絵には関わらない
 
 
 def bare(text: str) -> str:

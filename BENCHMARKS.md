@@ -199,17 +199,23 @@ Six synthetic pictures, 144 px, 2x. Ranges are over the pictures. "False alarm":
 
 | Input | false alarm | found: 10 off | 20 | 30 | 45 |
 |---|---|---|---|---|---|
-| no blur, no compression | 0.0 % | 57–94 % | 70–100 % | 95–100 % | 100 % |
-| blur 1.1 px | 0–0.8 % | 73–92 % | 88–97 % | 93–100 % | 96–100 % |
-| blur 0.6 px, JPEG 80 | 0–0.2 % | 7–43 % | 51–82 % | 62–93 % | 78–100 % |
+| no blur, no compression | 0.0 % | 56–94 % | 70–100 % | 95–100 % | 100 % |
+| blur 1.1 px | 0–0.5 % | 55–86 % | 71–97 % | 86–100 % | 97–100 % |
+| blur 1.8 px | 0–0.4 % | 45–75 % | 69–93 % | 77–96 % | 85–98 % |
+| blur 0.6 px, JPEG 80 | 0–0.3 % | 7–42 % | 50–81 % | 64–93 % | 79–100 % |
 
 Mean error of the `kirei` result against the true answer (0–255), by class of the map:
 
 | Input | information of the input | estimated | different |
 |---|---|---|---|
 | no blur, no compression | 0–5 | 6–20 | almost none |
-| blur 1.1 px | 2–8 | 7–28 | 11–49 |
-| blur 0.6 px, JPEG 80 | 2–16 | 15–34 | almost none |
+| blur 1.1 px | 2–8 | 7–28 | 18–39 (at most 0.5 % of the picture) |
+| blur 1.8 px | 3–13 | 9–46 | 32 (one picture only, 3 % of it) |
+| blur 0.6 px, JPEG 80 | 2–17 | 15–34 | almost none |
+
+Repairing with `--fit`: "different" falls from 2.7 to 0.6 % on the worst picture and from at most 0.5 % to almost none on the others. The error against the true answer hardly changes (17.46 to 17.39 on the worst picture). A line and a disc added on purpose, 90 levels off, fade to 2–8 % of their strength.
+
+Version 0.15.0 wrongly called up to about a tenth of a correct picture "different" on strongly blurred pictures and along the edges of crops; this is fixed in 0.16.0.
 
 ### Flicker in sequences, 2x [repeatable: `bench/flicker.py`]
 

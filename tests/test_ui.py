@@ -351,3 +351,11 @@ def test_the_map_tells_the_letters_that_were_typed_in(page, scale):
     job = page.job({"tab": "finish", "method": "kirei", "scale": scale, "map": True, "items": [i], "box": [8, 14, 96, 32], "text": "HELLO"})
     assert job["state"] == "完了" and [bool(m["map"]) for m in job["made"]] == [False, True], job
     assert .02 < job["made"][1]["map"]["教わって描いた"] < .6
+
+
+def test_differences_are_mended_when_asked(page):
+    a, b = (page.up("finish", n, png(drawn(s)))[1]["ids"][0] for n, s in (("a.png", 0), ("b.png", 2)))
+    for more in ({"items": [a, b]}, {"items": [a], "box": [10, 10, 40, 30]}, {"items": [a], "box": [10, 10, 40, 30], "text": "あ"}):
+        job = page.job({"tab": "finish", "method": "kirei", "scale": "2", "fit": True, **more})
+        assert job["state"] == "完了", job
+        assert ("--fit" in page.desk.jobs[job["id"]].command) == ("text" not in more)
