@@ -24,6 +24,7 @@ Zrebytescale is a non-generative image restoration and super-resolution tool wri
 | Copy lost detail from a sharp picture you own | `--from` | blurred and sharp picture | only from your picture |
 | Record, pixel by pixel, what comes from the input and what was added | `--map` (with `folder`, `crop`, `letter`, `sample`) | the input and the result | draws nothing, only reports |
 | Repair only the places that contradict the input | `--fit` (with `folder`, `crop`) | the input and the result | no |
+| Undo camera shake of the whole picture before enlarging | `--unshake` (with `folder`, `crop`) | one picture or a folder | no |
 | Redraw unreadable text that you type in | `letter` | one picture and the text | only your text |
 | Combine hand-held photos into one finer photo | `stack` | several photos | no, with `--no-draw` |
 | Stack deep-sky photos: stars, nebulae, mosaics | `sky` | FITS, 16-bit TIFF/PNG, SER, raw Bayer | **no** |
@@ -47,7 +48,7 @@ It is not better everywhere: it does **not** repair camera shake, `auto` does no
 
 All conditions, the losses as well as the wins, and how to repeat the measurements: [BENCHMARKS.md](https://github.com/zaksno4510-cloud/Zrebytescale/blob/main/BENCHMARKS.md).
 
-**What it cannot do:** bring back detail that no photo contains, repair camera shake, or make unreadable licence plates and faces readable. It has not been compared with neural upscalers. See [LIMITATIONS.md](https://github.com/zaksno4510-cloud/Zrebytescale/blob/main/LIMITATIONS.md).
+**What it cannot do:** bring back detail that no photo contains, undo the blur of things that moved on their own, or make unreadable licence plates and faces readable. It has not been compared with neural upscalers. See [LIMITATIONS.md](https://github.com/zaksno4510-cloud/Zrebytescale/blob/main/LIMITATIONS.md).
 
 ## Install
 

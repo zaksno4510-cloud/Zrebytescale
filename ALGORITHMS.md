@@ -33,6 +33,8 @@ input = sampled( blurred( moved( unknown picture ) ) ) + noise
 
 **`kukkiri`** (Japanese for "crisp") — Starts from `kirei`, traces every readable line as centre, width, darkness and the two side colours, evens these along the line, and redraws it. The width of defocus is read edge by edge, so a background that was out of focus is deblurred by its own amount.
 
+**`--unshake`** (`folder`, `crop`) — Camera shake, undone before the enlargement. The path of the camera during the exposure is described by six points, equally spaced in time. For a candidate path the picture is deconvolved with sparse gradients; the true path leaves the fewest weak gradients (no ghosts, no ripples) while still reproducing the input when shaken again. Starting points are straight lines in all directions and curved paths traced from rough blind estimates. A path is accepted only if turning or stretching it slightly makes the result clearly worse, at the busiest place and at other places of the picture; otherwise the picture is left alone. Light adds up before the camera applies its tone curve, so for photos the sum is modelled in light, not in pixel values. There is no origin map for a picture whose shake was undone, because the shaken input cannot be compared with it directly.
+
 **`--from`** — Registers a sharp picture of the same thing onto the blurred one (shift, rotation, scale, local bending), measures which blur makes them equal, matches brightness and colour, and copies detail only where the blurred sharp picture agrees with the input.
 
 **`letter`** — Renders the text you type in many typefaces, applies the measured blur, and searches for the typeface, size, position and slant that match best. Reports the degree of match.

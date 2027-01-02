@@ -7,7 +7,7 @@ What Zrebytescale cannot do, and when another tool is the better choice. The ful
 - **Detail that no input contains.** From a single picture, leaves, fabric texture, eyelashes or text that blur or shrinking has removed do not come back. Edges get crisp; missing detail stays missing.
 - **Unreadable licence plates and faces.** `camera` does not make them readable. Characters about 5 px high stay unreadable, and restored characters can be misread.
 - **Clipped highlights.** Pure white areas have no texture left.
-- **Camera shake and other one-directional blur.** Blur is read as a bell curve, equal in all directions. In a test with camera shake, `kirei` was on average no better than plain enlargement; see [BENCHMARKS.md](BENCHMARKS.md#blurs-that-are-not-a-bell-curve-a-known-weakness).
+- **Movement that differs from place to place.** `--unshake` undoes camera shake only when the whole picture moved by the same path. A person or car that moved in front of a still background, and shake that rotated the picture, are not repaired. Without `--unshake`, blur is read as a bell curve, equal in all directions, and camera shake is not repaired at all; see [BENCHMARKS.md](BENCHMARKS.md#camera-shake---unshake).
 - **More detail from frames that do not move.** Identical frames, or shifts of exactly one whole pixel, reduce noise only.
 
 **`camera` results are for reference only and must not be used as evidence or for identification.** The interface says so, and so does the description stored in the files (except BMP, which cannot hold one).

@@ -119,8 +119,9 @@ def smear(what: str, k: float) -> np.ndarray:
 
 
 def blurs(seeds, only) -> None:
-    """One picture, enlarged 2x, after blurs that Zrebytescale does not assume (it reads every blur as a bell curve)"""
+    """One picture, enlarged 2x, after blurs that Zrebytescale does not assume (it reads every blur as a bell curve; --unshake also reads a shake)"""
     from zrebytescale.draw.enlargefolder import one
+    from zrebytescale.shake import unshaken
     for group, names in SINGLE.items():
         for name in names:
             for seed in seeds if not only or name in only else ():
@@ -135,6 +136,7 @@ def blurs(seeds, only) -> None:
                     rgba = np.dstack([a, np.full(a.shape[:2], 255, np.uint8)])
                     for way in ("auto", "kirei", "kukkiri"):
                         got[f"Zrebytescale {way}"] = score(one(rgba, 2, way)[0][..., :3], t)
+                    got["Zrebytescale kirei --unshake"] = score(one(unshaken(rgba)[0], 2, "kirei")[0][..., :3], t)
                     for who, s in got.items():
                         print("\t".join(["ROW", "blurs", group, what, who, name, str(seed)] + [f"{v:.4f}" for v in s]), flush=True)
 

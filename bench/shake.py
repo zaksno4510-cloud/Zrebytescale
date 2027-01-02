@@ -1,0 +1,70 @@
+"""Camera shake: how well the path is read and undone, and whether unshaken pictures are left alone.
+
+  python bench/shake.py [--only kao kanban ...] [--kinds l9 c8 no ...] [--seed 3]
+
+Self-made pictures are shaken in fine detail (8 times finer than the input), shrunk, and given noise or JPEG damage. Shown per picture:
+edge PSNR of the shaken picture, after --unshake, and after undoing the true path (the best that could be reached), then what was read."""
+import argparse
+import sys
+import time
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
+import compare  # noqa: E402
+import hard  # noqa: E402
+
+from zrebytescale import shake as K  # noqa: E402
+
+U, KINDS = hard.U, {"l5": (5, .45), "l9": (9, 2.), "l16": (16, .2), "c8": (8, None), "c14": (14, None), "l7n": (7, 1.2), "l7j": (7, 1.2),
+                    "no": (0, 0), "g12": (0, 0), "g2j": (0, 0)}                           # the length and angle of a straight shake; None: a curved one
+NOTE = {"l7n": "noise 4", "l7j": "JPEG 85", "no": "sharp", "g12": "blurred 1.2 px", "g2j": "blurred 2 px, JPEG 80"}
+
+
+def curve(r, long: float) -> np.ndarray:
+    """A bent path, run through at a changing speed (points in order of time, input px)"""
+    t, turn = np.linspace(0, 1, 1200), r.uniform(0, np.pi)
+    a, b = (.35 * np.sin(np.pi * t * r.uniform(.8, 1.6)) for _ in range(2))
+    q = np.stack([np.cos(turn) * t + np.sin(turn) * a, np.sin(turn) * t - np.cos(turn) * b], 1)
+    s = np.cumsum(1 + .6 * np.sin(2 * np.pi * (t * r.uniform(.7, 1.5) + r.uniform())))
+    q = np.stack([np.interp(s / s[-1], t, q[:, i]) for i in (0, 1)], 1)
+    q *= long / np.hypot(*np.diff(q, axis=0).T).sum()
+    return q - q.mean(0)
+
+
+def shaken(big: np.ndarray, kind: str, seed: int) -> tuple[np.ndarray, np.ndarray]:
+    """(the picture, U times finer, shaken, shrunk and damaged; the true path)"""
+    r = np.random.default_rng(seed)
+    long, angle = KINDS[kind]
+    path = curve(r, long) if angle is None else np.linspace(-.5, .5, 1200)[:, None] * long * np.float64([[np.cos(angle), np.sin(angle)]])
+    k = K.spread(path[::6] * U, {"no": .4, "g12": 1.2, "g2j": 2.}.get(kind, .5) * U, int((np.abs(path).max() + 7) * U))
+    a = hard.shrink(cv2.filter2D(np.float32(big), -1, k[::-1, ::-1], borderType=cv2.BORDER_REFLECT_101), U)
+    a = compare.u8(np.float32(a) + r.normal(0, 4 if kind == "l7n" else 1, a.shape))
+    if kind in ("l7j", "g2j"):
+        a = cv2.imdecode(cv2.imencode(".jpg", a[..., ::-1], [cv2.IMWRITE_JPEG_QUALITY, 85 if kind == "l7j" else 80])[1], 1)[..., ::-1].copy()
+    return a, path
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--only", nargs="+", default=["kao", "kanban", "fuki", "telop", "iro", "sen", "moji", "ha", "nuno", "moyo"])
+    p.add_argument("--kinds", nargs="+", default=list(KINDS), choices=list(KINDS))
+    p.add_argument("--seed", type=int, default=3)
+    a = p.parse_args()
+    for name in a.only:
+        big = compare.drawn(name, a.seed)
+        t = compare.u8(hard.shrink(big, U))
+        for kind in a.kinds:
+            pic, path = shaken(big, kind, a.seed)
+            begin = time.time()
+            got = K.read(pic)
+            sec, before = time.time() - begin, compare.score(pic, t)[0]
+            best = compare.score(K.steady(pic, K.Shake(path[::6], K.TIP, 0)), t)[0] if KINDS[kind][0] else before
+            print(f"{kind:4s}{name:8s}{before:6.1f} → {compare.score(K.steady(pic, got), t)[0] if got else before:5.1f}（known: {best:5.1f}）",
+                  str(got.dict()) if got else "left alone", NOTE.get(kind, ""), f"{sec:.0f} s", flush=True)
+
+
+if __name__ == "__main__":
+    main()
