@@ -38,6 +38,8 @@ import cv2
 import numpy as np
 
 from .. import origin
+from ..shake import HELP as SHAKES
+from ..shake import told as shaken
 from ..room import free as _free
 from . import picfile as PF
 
@@ -302,12 +304,19 @@ def _ready(cache: str, threads: int) -> None:
     cv2.setNumThreads(threads)
 
 
-def _make(src: str, dst: str, scale: float | None, height: int | None, how: dict) -> dict:
+def _steadied(rgba: np.ndarray) -> tuple[np.ndarray, dict]:
+    """手ぶれを戻した絵と、読んだぶれ（shake）"""
+    from ..shake import unshaken
+    return unshaken(rgba, PF.hard(rgba) is not None)
+
+
+def _make(src: str, dst: str, scale: float | None, height: int | None, how: dict, unshake: bool = False) -> dict:
     """One picture read, enlarged and written: what the record says of it."""
     t0 = time.monotonic()
     rgba, info = PF.read(src)
-    big, told = one(rgba, height / rgba.shape[0] if height else (scale or 2.0), **how)
-    return _said(rgba, big, info, dst, {**told, **_put(src, dst, rgba, big, info)}, t0)
+    pic, shook = _steadied(rgba) if unshake else (rgba, {})
+    big, told = one(pic, height / rgba.shape[0] if height else (scale or 2.0), **how)
+    return _said(pic, big, info, dst, {**told, **shook, **_put(src, dst, rgba, big, info)}, t0)
 
 
 def _put(src, dst, rgba, big, info) -> dict:
@@ -379,7 +388,7 @@ class _Row:
         return s.starts(s.at[cut]) and (then["ahead"] >= AFTER or s.starts(end))
 
 
-def _follow(row: list, made: dict, k: float, jobs: int | None, how: dict, good, bad, say) -> None:
+def _follow(row: list, made: dict, k: float, jobs: int | None, how: dict, good, bad, say, unshake: bool = False) -> None:
     """番号の続く絵 row（名前, 元の絵, 出力先, 元の絵の sha）を、連番としてまとめて直す（film）。made（できた絵の記録）にある絵は、作り直さずに、続きの手がかりにだけ使う。
     直せなかった絵は残して返る（1 枚ずつの方に回る）"""
     from ..film import enlarge
@@ -391,7 +400,7 @@ def _follow(row: list, made: dict, k: float, jobs: int | None, how: dict, good, 
         if before is not None:                            # 同じカットの初めから見る（直し方と、止まっている所を、前に作った絵とそろえる）
             began = made[row[before][0]].get("cut")
             first = next((i for i in range(before) if row[i][0] == began), before)
-        part, read, near = row[first:last + 1 + AFTER], [], {}
+        part, read, near, shook = row[first:last + 1 + AFTER], [], {}, {}
 
         def frames():
             for q in part:
@@ -401,7 +410,10 @@ def _follow(row: list, made: dict, k: float, jobs: int | None, how: dict, good, 
                     if q[0] not in made:
                         bad(q[0], q[1], error)
                     continue
-                near[len(read)] = pic
+                raw = pic
+                if unshake:
+                    pic, shook[len(read)] = _steadied(pic)
+                near[len(read)] = raw, pic
                 read.append((*q, info))
                 yield pic
 
@@ -413,7 +425,7 @@ def _follow(row: list, made: dict, k: float, jobs: int | None, how: dict, good, 
             with closing(enlarge(frames(), k, jobs=jobs, done=done, **how)) as film:
                 for i, (big, told) in enumerate(film):
                     name, src, dst, sha, info = read[i]
-                    pic = near.pop(i)
+                    raw, pic = near.pop(i)
                     if told["cut"] != cut[0]:
                         cut = told["cut"], name           # カットは、その初めの絵の名前で呼ぶ
                     if name not in made:
@@ -421,8 +433,8 @@ def _follow(row: list, made: dict, k: float, jobs: int | None, how: dict, good, 
                             PF.copy(same[2], dst)
                             put = {}
                         else:
-                            put = _put(src, dst, pic, big, info)
-                        good(name, {"sha": sha, **_said(pic, big, info, dst, {**told, **put, "cut": cut[1]}, t0)})
+                            put = _put(src, dst, raw, big, info)
+                        good(name, {"sha": sha, **_said(pic, big, info, dst, {**told, **shook.get(i, {}), **put, "cut": cut[1]}, t0)})
                         same, t0 = (big, info, dst), time.monotonic()
                     if name == row[last][0]:
                         break
@@ -463,7 +475,7 @@ def run(*args, **kwargs) -> dict:
 
 def _run(items, out, scale: float | None = 2.0, height: int | None = None, method: str = "auto", style: str = "cel", denoise: float | None = None,
         fill: bool = False, flat: str = "自動", kind: str | None = None, again: bool = False, unblur: bool = False, thick: float = 0.0, ink: float = 1.0, repair: str = "自動", jobs: int | None = 1, cache: str = "", say=print, tell=None, single: bool = False,
-         strength: float = 100., bokeh: str = "直す", clear=None, maps: bool = False, fit: bool = False) -> dict:
+         strength: float = 100., bokeh: str = "直す", clear=None, maps: bool = False, fit: bool = False, unshake: bool = False) -> dict:
     out = Path(out)
     todo = pictures(items)
     clear = [str(f) for f, _ in pictures(clear)] if clear else None              # 同じ物を描いた、はっきりした絵：細部を借りる
@@ -486,7 +498,7 @@ def _run(items, out, scale: float | None = 2.0, height: int | None = None, metho
     except (OSError, ValueError, KeyError):
         before, broken = {}, {}
     settings = dict(version=VERSION, scale=None if height else scale, height=height, method=method, style=style, denoise=denoise, fill=fill, flat=flat, unblur=unblur,
-                    thick=thick, ink=ink, repair=repair, single=single, strength=strength, bokeh=bokeh, **({"clear": sorted(map(_sha, clear))} if clear else {}), **({"fit": True} if fit else {}))
+                    thick=thick, ink=ink, repair=repair, single=single, strength=strength, bokeh=bokeh, **({"clear": sorted(map(_sha, clear))} if clear else {}), **({"fit": True} if fit else {}), **({"unshake": True} if unshake else {}))
     record = {"settings": settings, "pictures": dict(before), "broken": {}}      # broken：読めなかった絵と、その中身の印。連番の中では、無い物として扱う
     rows, failed, taken, first, twins, jobs_of, follow, gone, ready, where, shas = {}, [], {}, {}, [], [], {}, set(), {}, {}, {}
     start, total = time.monotonic(), len(todo)
@@ -516,11 +528,11 @@ def _run(items, out, scale: float | None = 2.0, height: int | None = None, metho
         record["pictures"][name] = row
         rows[name] = {"name": name, **row, **more}
         if tell:
-            tell({"event": "picture", "ok": True, "name": name, "done": len(rows) + len(failed), "total": total, "size": row["size"], "db": row["db"],
+            tell({"event": "picture", "ok": True, "name": name, "done": len(rows) + len(failed), "total": total, "size": row["size"], "db": row["db"], **({"note": shaken(row["shake"], maps)} if "shake" in row else {}),
                   "kept": bool(more), **({"same_as": row["same_as"]} if "same_as" in row else {})})
         if not more:
             _write_record(out, record)
-            say(f"  {len(rows) + len(failed)}/{total} {name}　{row['size'][0]}×{row['size'][1]}　{row['seconds']} 秒" + (f"　借りた所 {row['borrowed']:.0%}" if "borrowed" in row else "") + (f"　合わせて直した所 {row['fitted']:.1%}" if "fitted" in row else ""))
+            say(f"  {len(rows) + len(failed)}/{total} {name}　{row['size'][0]}×{row['size'][1]}　{row['seconds']} 秒" + (f"　借りた所 {row['borrowed']:.0%}" if "borrowed" in row else "") + (f"　合わせて直した所 {row['fitted']:.1%}" if "fitted" in row else "") + (f"　{shaken(row['shake'])}" if "shake" in row else ""))
 
     for src, place in todo:
         place = place.with_suffix("." + kind) if kind else place
@@ -554,7 +566,7 @@ def _run(items, out, scale: float | None = 2.0, height: int | None = None, metho
                     ready[q[0]]["after"] = looks.row[i - 1][3]
                 good(q[0], ready[q[0]], kept=True)
         if len(row) > 1:
-            _follow(row, rows, height / size[1] if height else scale or 2.0, jobs, how, good, bad, say)
+            _follow(row, rows, height / size[1] if height else scale or 2.0, jobs, how, good, bad, say, unshake)
             row = [q for q in row if q[0] not in gone]
             looks, cuts = _Row(row, before, flat), [record["pictures"].get(q[0], {}).get("cut") for q in row]
             for i, q in enumerate(row):                   # カットの終わりが分かったので、次のカットは見なかったことにする
@@ -567,13 +579,13 @@ def _run(items, out, scale: float | None = 2.0, height: int | None = None, metho
         if n == 1:
             for name, src, dst, sha in jobs_of:
                 try:
-                    good(name, {"sha": sha, **_make(str(src), str(dst), scale, height, how)})
+                    good(name, {"sha": sha, **_make(str(src), str(dst), scale, height, how, unshake)})
                 except Exception as error:                # one broken cel does not stop the night's run; it is named
                     bad(name, src, error)
         else:
             with ProcessPoolExecutor(n, mp_context=get_context("spawn"), initializer=_ready,   # fork だと、先に OpenCV を使った親から始めた時に、永久に待つ
                                      initargs=(cache, max(1, (os.cpu_count() or 2) // n))) as ex:
-                asked = {ex.submit(_make, str(src), str(dst), scale, height, how): (name, src, sha) for name, src, dst, sha in jobs_of}
+                asked = {ex.submit(_make, str(src), str(dst), scale, height, how, unshake): (name, src, sha) for name, src, dst, sha in jobs_of}
                 for done in as_completed(asked):
                     name, src, sha = asked[done]
                     try:
@@ -592,6 +604,9 @@ def _run(items, out, scale: float | None = 2.0, height: int | None = None, metho
     for src, name in zip((f for f, _ in todo), (p.as_posix() for p in names)) if maps else ():
         row, at = record["pictures"].get(name), _map(out, name)
         if name not in rows or not row or (row.get("edition") == origin.EDITION and at.is_file()):
+            continue
+        if row.get("shake"):                              # ぶれたままの元の絵とは、比べられない
+            say(f"  {name}　手ぶれを戻したので、由来の地図は作りません")
             continue
         try:
             rgba = PF.read(src)[0]
@@ -629,7 +644,7 @@ def run_cli(args) -> int:
     try:
         got = run(args.items, args.out, 1.0 if args.same_size else args.scale, args.height if not args.same_size else None, args.method, args.style,
                   args.denoise, args.fill, args.flat, None if args.type == "元のまま" else args.type, args.again, args.unblur, args.thick, args.ink, args.repair, args.jobs, single=args.single,
-                  strength=args.strength, bokeh=args.bokeh, clear=args.clear, maps=args.map, fit=args.fit, **lines)
+                  strength=args.strength, bokeh=args.bokeh, clear=args.clear, maps=args.map, fit=args.fit, unshake=args.unshake, **lines)
     except (FolderError, PF.PicFileError) as error:
         if args.json:
             tell({"event": "end", "code": 2, "why": str(error)})
@@ -668,6 +683,7 @@ def arguments(p) -> None:
     p.add_argument("--method", choices=METHODS, default="auto", help="auto（既定）：元に忠実に。線の描き直しをどれだけ混ぜるかを、絵ごとに決める。kirei：アニメ絵のぼけ・にじんだ色・小さな字を直し、線を細く濃く入れて、描き上げたようにきれいにする。kukkiri：kirei に加えて、線を 1 本ずつ引き直し、最初からぼけている背景も直して、くっきりさせる（時間は kirei の 2〜3 倍）。split：線と色を分けて描き直す。mend：ぼけた線を引き直し、にじんだ面を塗り直す。layers：速い。drawn：部位の中だけで色を補う")
     p.add_argument("--strength", type=float, default=100., help="--method kukkiri の、線を引き直す強さ（0〜100、既定 100。0 は kirei の線のまま）")
     p.add_argument("--bokeh", choices=BOKEH, default="直す", help="--method kukkiri の、最初からぼけている背景の扱い。直す（既定）か、残す（わざとぼかした絵に）")
+    p.add_argument("--unshake", action="store_true", help=SHAKES)
     p.add_argument("--fit", action="store_true", help=origin.MENDS)
     p.add_argument("--map", action="store_true", help=origin.HELP + "（出力の中の「由来」フォルダに）")
     p.add_argument("--from", dest="clear", type=Path, nargs="+", metavar="はっきりした絵", help=FROM)

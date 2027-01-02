@@ -126,6 +126,7 @@ body.over main{box-shadow:inset 0 0 0 3px var(--main)}
 <tr><th>文字の修復</th><td>範囲内のつぶれた文字を、入力した文字で描き直します。画像全体を出力します。複数行は「|」で区切ります。拡大するときは、文字以外にも選択した補正モードを適用します。等倍では、文字以外は変更しません。</td></tr>
 <tr><th>拡大済みの画像</th><td>拡大した画像をもう一度拡大するより、元の画像から一度に拡大する方が、きれいに仕上がります。元の画像を追加して、必要な倍率を選んでください。</td></tr>
 <tr><th>由来マップ</th><td>処理結果の各部分が、元画像の情報か、補完された部分かを色で示します。<br>灰：元画像の情報　水色：推定による補完（元画像と矛盾しませんが、元画像だけでは確認できない細部）　橙：元画像との相違（描き足し・消失・色の変化）　緑：参照画像から補完　黄：入力した文字など<br>弱い違いは検出できない場合があります。圧縮された画像では、検出できる違いが大きめのものに限られます。</td></tr>
+<tr><th>手ぶれを補正</th><td>撮影時の手ぶれで流れた画像を、拡大の前に補正します。手ぶれが検出されない画像は変更しません。動いた人や車だけが流れた画像には効果がありません。小さな文字は、ぶれが大きいと読めるようには戻りません。1 枚あたり 10 秒〜1 分ほど長くかかり、補正した画像では由来マップは出力されません。</td></tr>
 <tr><th>相違の自動修正</th><td>処理結果のうち、元画像と一致しなくなった部分だけを検出し、元画像に合わせて修正します。描き足しや消失を防ぐための機能で、通常の画像では見た目はほとんど変わりません。セル画像など色数の決まった画像と、文字の修復では使用しません。</td></tr>
 <tr><th>参照画像</th><td>同じ被写体の鮮明な画像を指定すると、同一と確認できた部分に限り、失われた細部を補います。</td></tr>
 </tbody></table>
@@ -178,8 +179,8 @@ const HOW=[['stack','写真・連番画像'],['sky','天体（恒星・星野）
 let over=false,S={items:[],jobs:[],out:''},live=false;
 const store=(()=>{try{return JSON.parse(localStorage.zrebytescale||'{}')}catch{return {}}})();
 const u={tab:'finish',view:'cut',split:50,zoom:1,x:0,y:0,on:{},checked:new Set(),box:{},at:{},draw:false,kind:null,hurts:{},movers:{},clear:[],text:'',seenJob:null,
- method:'kirei',scale:'2',strength:100,bokeh:false,map:false,fit:false,how:'stack',stackScale:2,moonScale:1,skyScale:2,best:100,area:'one',plain:false,kindF:'png',camScale:4,reach:30,...store};
-const keep=()=>{const q={};for(const k of ['tab','view','method','scale','strength','bokeh','map','fit','how','stackScale','moonScale','skyScale','best','area','plain','kindF','camScale','reach'])q[k]=u[k];try{localStorage.zrebytescale=JSON.stringify(q)}catch{}};
+ method:'kirei',scale:'2',strength:100,bokeh:false,map:false,fit:false,unshake:false,how:'stack',stackScale:2,moonScale:1,skyScale:2,best:100,area:'one',plain:false,kindF:'png',camScale:4,reach:30,...store};
+const keep=()=>{const q={};for(const k of ['tab','view','method','scale','strength','bokeh','map','fit','unshake','how','stackScale','moonScale','skyScale','best','area','plain','kindF','camScale','reach'])q[k]=u[k];try{localStorage.zrebytescale=JSON.stringify(q)}catch{}};
 if(!TABS[u.tab])u.tab='finish';
 const mine=()=>S.items.filter(i=>i.tab===u.tab),now=()=>mine().find(i=>i.id===u.on[u.tab])||mine()[0];
 const chosen=()=>{const a=mine();if(u.tab==='stack')return a.filter(i=>!u.checked.has('-'+i.id));if(u.tab==='camera')return now()?[now()]:[];const c=a.filter(i=>u.checked.has(i.id));return c.length?c:now()?[now()]:[]};
@@ -297,7 +298,7 @@ function side(){
    u.method==='kukkiri'&&el('label',{class:'line rest'},'輪郭の強さ',el('input',{type:'range',id:'power',min:0,max:100,step:10,value:u.strength,oninput:e=>{u.strength=+e.target.value;$('#powerT').textContent=u.strength+' %';keep()}}),el('span',{id:'powerT',text:u.strength+' %'})),
    u.method==='kukkiri'&&el('label',{class:'line rest'},el('input',{type:'checkbox',id:'bokeh',checked:u.bokeh,onchange:e=>set('bokeh',false)(e.target.checked)}),'背景のぼけを維持')));
   c.push(sec('出力サイズ',group('k3',[['1','等倍'],['2','2 倍'],['3','3 倍'],['4','4 倍'],['8','8 倍'],['4K','4K']],u.scale,set('scale')),el('span',{class:'dim',id:'outPx'}),u.scale!=='1'&&chosen().some(q=>q.grown)&&el('div',{class:'msg ask',id:'again',text:'この画像は拡大済みです。元の画像から拡大すると、よりきれいに仕上がります。'})));
-  c.push(sec('オプション',el('label',{class:'line rest'},el('input',{type:'checkbox',id:'fit',checked:u.fit,onchange:e=>set('fit',false)(e.target.checked)}),'元画像との相違を自動修正'),el('label',{class:'line'},el('input',{type:'checkbox',id:'map',checked:u.map,onchange:e=>set('map',false)(e.target.checked)}),'由来マップを出力')));
+  c.push(sec('オプション',el('label',{class:'line rest'},el('input',{type:'checkbox',id:'unshake',checked:u.unshake,onchange:e=>set('unshake',false)(e.target.checked)}),'手ぶれを補正'),el('label',{class:'line rest'},el('input',{type:'checkbox',id:'fit',checked:u.fit,onchange:e=>set('fit',false)(e.target.checked)}),'元画像との相違を自動修正'),el('label',{class:'line'},el('input',{type:'checkbox',id:'map',checked:u.map,onchange:e=>set('map',false)(e.target.checked)}),'由来マップを出力')));
   if(n===1&&u.box[i.id])c.push(sec('文字の修復（任意）',el('input',{type:'text',id:'text',placeholder:'正しい文字','aria-label':'正しい文字',value:u.text,oninput:e=>{u.text=e.target.value;textOnly()}})));
   const lend=mine().filter(q=>q.id!==i.id&&!chosen().includes(q));if(lend.length)c.push(Object.assign(sec('参照画像（任意）',el('select',{id:'lend','aria-label':'参照画像',onchange:e=>{u.clear=e.target.value?[e.target.value]:[]}},el('option',{value:'',text:'使用しない'}),...lend.slice(0,300).map(q=>el('option',{value:q.id,text:q.name,selected:u.clear[0]===q.id})))),{className:'rest'}));
  }else if(u.tab==='stack'){
@@ -317,7 +318,7 @@ function side(){
  if(run){const pct=run.total>1?Math.round(100*run.done/run.total):null;
   foot.append(el('div',{class:'msg st',role:'status'},el('b',{text:run.state==='待機中'?'待機中':'処理中'+(pct===null?'':`　${run.done} / ${run.total} 件`)}),`経過時間　${Math.round(run.seconds)} 秒`),el('progress',{max:100,value:pct??undefined,'aria-label':'進捗'}),el('button',{id:'go',type:'button',class:'btn run',text:'処理を中止',onclick:guard(()=>api('/api/stop',{job:run.id}).then(look))}));
  }else{
-  if(last){const s=last.state,ok=made(last),part=s==='一部完了';foot.append(el('div',{id:'said',role:'status',class:'msg '+(part?'st':ok?'ok':s==='エラー'?'no':'st')},el('b',{text:part?'一部のファイルを処理できませんでした':ok?'処理が完了しました':s==='エラー'?'処理を完了できませんでした':'処理を中止しました'}),ok?`${last.into||(last.made[0]||{}).name}　（${last.seconds} 秒）`:s==='エラー'?last.said.map(tidy).join('\n'):''));
+  if(last){const s=last.state,ok=made(last),part=s==='一部完了';foot.append(el('div',{id:'said',role:'status',class:'msg '+(part?'st':ok?'ok':s==='エラー'?'no':'st')},el('b',{text:part?'一部のファイルを処理できませんでした':ok?'処理が完了しました':s==='エラー'?'処理を完了できませんでした':'処理を中止しました'}),ok?`${last.into||(last.made[0]||{}).name}　（${last.seconds} 秒）`:s==='エラー'?last.said.map(tidy).join('\n'):'',...(ok&&!last.into?last.said.filter(t=>/手ぶれ/.test(t)).map(t=>el('div',{text:tidy(t)})):[])));
    if(ok&&last.said.length)foot.append(el('details',{open:u.log||part,ontoggle:e=>u.log=e.target.open},el('summary',{text:'処理結果の詳細'}),el('div',{id:'log',text:last.said.map(tidy).join('\n')})))}
   foot.append(el('button',{id:'go',type:'button',class:'btn main',text:n>1&&u.tab==='finish'?`一括処理を実行（${n} 件）`:u.tab==='stack'?`合成を実行（${chosen().reduce((a,q)=>a+q.many,0)} フレーム）`:'処理を実行',onclick:guard(start)}));
  }
@@ -326,7 +327,7 @@ function side(){
 const tidy=t=>t.replace(/^(folder|crop|letter|stack|sky|moon|camera): /,'');
 async function start(){
  const i=now(),c=chosen();if(!i)return;const q={tab:u.tab,items:c.map(x=>x.id)};
- if(u.tab==='finish')Object.assign(q,{method:u.method,scale:u.scale,strength:u.strength,bokeh:u.bokeh,map:u.map,fit:u.fit,box:c.length===1?u.box[c[0].id]||null:null,text:c.length===1&&u.box[c[0].id]?u.text:'',clear:u.clear.filter(x=>mine().some(m=>m.id===x)&&!q.items.includes(x))});
+ if(u.tab==='finish')Object.assign(q,{method:u.method,scale:u.scale,strength:u.strength,bokeh:u.bokeh,map:u.map,fit:u.fit,unshake:u.unshake,box:c.length===1?u.box[c[0].id]||null:null,text:c.length===1&&u.box[c[0].id]?u.text:'',clear:u.clear.filter(x=>mine().some(m=>m.id===x)&&!q.items.includes(x))});
  else if(u.tab==='stack')Object.assign(q,{how:u.how,scale:u[{stack:'stackScale',sky:'skyScale',moon:'moonScale'}[u.how]],best:u.best,wide:u.area==='all',plain:u.plain,kind:u.kindF});
  else Object.assign(q,{at:atOf(i),box:u.box[i.id]||null,scale:u.camScale,reach:u.reach});
  u.draw=false;await api('/api/run',q);await look();
