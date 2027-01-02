@@ -54,6 +54,7 @@ VOTES = (1., 1., .006), (1., 1., .02), (1., 1., .002), (1.5, 1., .006), (.7, 1.,
 LONG = 1000                              # px：写真を読む時の長い辺（大きい絵は、ここまで小さくして読む）
 PLENTY = .03                             # これより当たれば、光の量での読み直しはしない
 TRUE, CLEARER, HALF = .002, .01, .4      # 手ぶれと言うのに要る、半分の場所から残りの場所を当てる力（全方向のぼけと見た時との差）・戻した絵のすっきり度の伸び・合う場所の割合
+LOST = -.8                               # 読んだ動きで消えるはずの細かさが、残るはずの細かさと比べて、これ（10 の何乗か）より残っていたら、手ぶれとは言わない
 BETTER, ENOUGH = .005, 20                # 場所で違う動きと見るのに要る、合いの伸び（これより小さければ、絵の全体が同じ道のりと見る）・広がりの数
 PALE = 8.                                # 写真：FLATS の強さのままで良い、薄い絵の明暗の幅（0〜255）
 COLOR = 3.                               # 色の雑音を、明るさの何倍と見るか
@@ -372,7 +373,36 @@ def read(pic: np.ndarray) -> Shake | None:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", OptimizeWarning)                           # 谷の底で、それ以上進めない時の知らせ
         warnings.filterwarnings("ignore", "The line search algorithm")
-        return _read(f)
+        got = _read(f)
+        k = max(1., max(f.shape[:2]) / LONG)
+        return got if got and (not got.light or _lost(_small(f, k), got.scaled(1 / k)) < LOST) else None                  # 描いた絵の読み方（_flat）には、別の確かめがある
+
+
+def _lost(f: np.ndarray, shake: Shake, cell: int = 128) -> float:
+    """shake が本当なら消えているはずの細かさは、消えているか：同じ細かさの中で、消えるはずの向きと、残るはずの向きの、強さの比（10 の何乗か。小さいほど、本当に消えている）"""
+    y = ycc(f)[..., 0]
+    y = 255 * (np.clip(y, 0, 255) / 255) ** (TONE if shake.light else 1)
+    h, w = y.shape
+    c = min(cell, h, w)
+    at = [(j, i) for j in range(0, h - c + 1, c // 2) for i in range(0, w - c + 1, c // 2)]
+    paths = replace(shake, shape=(h, w)).at([(i + c / 2, j + c / 2) for j, i in at])
+    win = np.outer(np.hanning(c), np.hanning(c))
+    fine = np.int64(np.hypot(np.fft.fftfreq(c)[:, None], np.fft.rfftfreq(c)) * 32)                                  # 細かさで分けた輪
+    rings = [np.flatnonzero(fine == r) for r in range(1, 14)]
+    sums = np.zeros((len(rings), 4))
+    for (j, i), path in zip(at, paths):
+        q = y[j:j + c, i:i + c]
+        if q.std() < 4:                                                            # 何も写っていない所
+            continue
+        has, keeps = (np.abs(v).ravel() ** 2 for v in (np.fft.rfft2((q - q.mean()) / q.std() * win), wave(path, .3, c, c)))
+        for s, ring in zip(sums, rings):
+            o = ring[np.argsort(keeps[ring])]
+            n = max(len(o) // 4, 1)
+            s += has[o[:n]].mean(), has[o[-n:]].mean(), keeps[o[:n]].mean(), keeps[o[-n:]].mean()
+    if not sums.any():
+        return 0.
+    real, told = (np.log10(np.maximum(a, 1e-12) / np.maximum(b, 1e-12)) for a, b in ((sums[:, 0], sums[:, 1]), (sums[:, 2], sums[:, 3])))
+    return float(real[told < -.5][:6].mean()) if (told < -.5).any() else 0.
 
 
 def _read(f: np.ndarray) -> Shake | None:
