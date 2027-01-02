@@ -388,7 +388,7 @@ def _read(f: np.ndarray) -> Shake | None:
     if got is None:                                                                # 小さい絵：場所が足りないので、初めから探す
         return _flat(f)
     got = replace(got.scaled(k), shape=f.shape[:2])
-    fine = _flat(f, got.length) if got.move.shape[1] == 2 and not photo else None                # 絵の全体が同じ道のり：描いた絵なら、もっと細かく合う
+    fine = _flat(f, got.length) if got.move.shape[1] == 2 and not (photo and k > 1) else None                # 絵の全体が同じ道のり：描いた絵なら、もっと細かく合う
     return fine or (got if got.sure else None)
 
 
@@ -399,9 +399,8 @@ def _small(f, k):
 def _flat(f: np.ndarray, length: float = 0) -> Shake | None:
     """絵の全体が同じ道のりのぶれ。大きい絵の長いぶれは、絵を 1/2・1/4 にして読んでから、元の大きさで合わせ直す。
     length：長さの見当（px。0：分からないので、どの大きさでも試す）"""
-    for k in ((1, 2, 4) if not length else (1,) if length < MIDDLE else (2,) if length < 2 * MIDDLE else (4,)):
-        if k > 1 and min(f.shape[:2]) < k * 2 * SIDE:
-            break
+    able = [k for k in (1, 2, 4) if k == 1 or min(f.shape[:2]) >= k * 2 * SIDE]
+    for k in able if not length else [next((k for k in able if length < k * MIDDLE), able[-1])]:
         got = _drawn(_small(f, k))
         if got and k > 1:
             looks = _looks(f, PAD * k)
