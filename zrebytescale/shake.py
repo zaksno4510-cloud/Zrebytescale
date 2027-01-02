@@ -46,12 +46,20 @@ FLAT, SHARP = .3, .5                     # 面を平らにする強さ・境目�
 KEEN, AGAIN, LOSE = .03, .012, .03       # 谷の鋭さが、これより大きければ、ぶれと見なす。別の場所では、これだけ。全体のぼけと見た時より、点がこれ以上悪ければ、見なさない
 ROUND = .88                              # 広がりが、丸いぼけとこれより似ていれば、ぶれと見なさない（全方向のぼけとして、いつもの直し方に任せる）
 NEARLY, GAIN = .76, .02                  # これより似ている時は、全体のぼけと見た時より、点が GAIN 以上良いこと
-TONE, AROUND = 2.2, 3                    # 写真：光の量と画像の数の関係（数＝光の 1/2.2 乗）・くり返す回数
+TONE = 2.2                               # 写真：光の量と画像の数の関係（数＝光の 1/2.2 乗）
 CAMERA, FLATS = 2., (.2, .06)            # 写真に見込む雑音の下限（0〜255）。戻す時に、面を平らにする強さ（描いた絵, 写真）
 PATCH, SPOTS, REACH = 200, 14, 14        # 写真：広がりを起こす所の一辺・1 つの設定で見る数・広がりの半径
 VOTES = (1., 1., .006), (1., 1., .02), (1., 1., .002), (1.5, 1., .006), (.7, 1., .006), (1., .75, .006)                 # 起こし方：ならす強さ・一辺の割合・縁のきびしさ
 LONG = 1000                              # px：写真を読む時の長い辺（大きい絵は、ここまで小さくして読む）
-CLEARER, HALF, UNEVEN = .02, .4, .4      # 手ぶれと言うのに要る、戻した絵のすっきり度の伸び・合う場所の割合。長さが場所でこれより違えば、写真のぶれ
+PLENTY = .03                             # これより当たれば、光の量での読み直しはしない
+TRUE, CLEARER, HALF = .002, .01, .4      # 手ぶれと言うのに要る、半分の場所から残りの場所を当てる力（全方向のぼけと見た時との差）・戻した絵のすっきり度の伸び・合う場所の割合
+BETTER, ENOUGH = .005, 20                # 場所で違う動きと見るのに要る、合いの伸び（これより小さければ、絵の全体が同じ道のりと見る）・広がりの数
+PALE = 8.                                # 写真：FLATS の強さのままで良い、薄い絵の明暗の幅（0〜255）
+COLOR = 3.                               # 色の雑音を、明るさの何倍と見るか
+ROUNDS = 0, .7, 1, 1.5, 2, 2.5, 3, 4     # px：手ぶれと比べる、全方向に同じだけのぼけ
+MIDDLE = 14                              # px：絵を小さくせずに読む、ぶれの長さの上限
+HOLD = 1.                                # 動きを磨く時に、起こした広がりとの合いを、どれだけ守るか
+STIFF = 1e-4                             # 場所での違いが大きい動きほど、選びにくくする強さ
 EASY = .8                                # px：広がりを比べる時のゆるさ
 GROW = .8, 1., 1.25, 1.5, 1.8, 2.2       # 起こした広がりは短めに出るので、長さだけを、絵のすっきり度で決め直す倍率
 OFF = 1.6                                # 雑音の何倍までの「ずれ」なら、合っていると見るか
@@ -141,6 +149,8 @@ class Shake:
     gain: float            # ぶれていないと見た時より、どれだけ良く合うか
     light: bool = False    # 光の量で足し合わされている（カメラで撮った写真）。False：明るさの数のまま（描いた絵や、加工で付いたぶれ）
     shape: tuple = (1, 1)  # 絵の高さと幅（px）
+    sure: bool = True      # 手ぶれと言い切れるか
+    told: float = 0.       # 半分の場所から、残りの場所を当てる力
 
     @property
     def path(s) -> np.ndarray:
@@ -267,17 +277,17 @@ def _tidy(k):
     return np.roll(k, [int(round(k.shape[i] // 2 - c[i])) for i in (0, 1)], (0, 1))
 
 
-def rough(y: np.ndarray, n: int, lam: float, turns: int = 7) -> np.ndarray:
+def rough(y: np.ndarray, n: int, lam: float, turns: int = 7, first: np.ndarray | None = None) -> np.ndarray:
     """ぶれの広がり（一辺 2n+1 px）の、粗い読み。小さくした絵から始めて、はっきりした縁の絵と、広がりを、交互に求める。y：明るさ（0〜1）"""
-    sizes, k = [1.], None
-    while n * sizes[-1] > 1.6:
+    sizes, k = [1.], first
+    while first is None and n * sizes[-1] > 1.6:
         sizes.append(sizes[-1] / 2 ** .5)
     for s in sizes[::-1]:
         q = cv2.resize(y, None, fx=s, fy=s, interpolation=cv2.INTER_AREA) if s < 1 else y
         r = max(ceil(n * s), 1)
         q = np.float64(cv2.copyMakeBorder(q, *[r + 2] * 4, cv2.BORDER_REFLECT_101))
         win = np.sqrt(np.outer(np.hanning(q.shape[0]), np.hanning(q.shape[1])))
-        k = spread(np.zeros((2, 2)), .6, r) if k is None else _tidy(cv2.resize(k, (2 * r + 1,) * 2, interpolation=cv2.INTER_CUBIC))
+        k = spread(np.zeros((2, 2)), .6, r) if k is None else k if k.shape[0] == 2 * r + 1 else _tidy(cv2.resize(k, (2 * r + 1,) * 2, interpolation=cv2.INTER_CUBIC))
         much = lam
         for _ in range(turns):
             num = den = 0
@@ -360,19 +370,28 @@ def read(pic: np.ndarray) -> Shake | None:
         return None
     k = max(1., max(f.shape[:2]) / LONG)
     got = _camera(_small(f, k)) if min(f.shape[:2]) / k >= 2 * LEAST else None
-    got = got and replace(got.scaled(k), shape=f.shape[:2])
-    if got and np.ptp(got.lengths) > UNEVEN * got.length:                          # 場所で違うぶれ：写真
-        return got
-    return _flat(f) or got
+    if got and got.length < 1:                                                     # どの場所も、動いていない
+        return None
+    photo = False
+    if got and got.told < PLENTY:                                                  # 明暗の強い写真は、光の量で読む方が合う
+        lit = _camera(_small(f, k), lit=True)
+        photo = bool(lit and lit.sure and lit.told > 2 * max(got.told, 0))          # 光の量の方が、はっきり良く合う：描いた絵ではなく、写真
+        got = lit if lit and (lit.sure, lit.told) > (got.sure, got.told) else got
+    if got is None:                                                                # 小さい絵：場所が足りないので、初めから探す
+        return _flat(f)
+    got = replace(got.scaled(k), shape=f.shape[:2])
+    fine = _flat(f, got.length) if got.move.shape[1] == 2 and not photo else None                # 絵の全体が同じ道のり：描いた絵なら、もっと細かく合う
+    return fine or (got if got.sure else None)
 
 
 def _small(f, k):
     return f if k == 1 else cv2.resize(f, None, fx=1 / k, fy=1 / k, interpolation=cv2.INTER_AREA)
 
 
-def _flat(f: np.ndarray) -> Shake | None:
-    """絵の全体が同じ道のりのぶれ。大きい絵の長いぶれは、絵を 1/2・1/4 にして読んでから、元の大きさで合わせ直す"""
-    for k in (1, 2, 4):
+def _flat(f: np.ndarray, length: float = 0) -> Shake | None:
+    """絵の全体が同じ道のりのぶれ。大きい絵の長いぶれは、絵を 1/2・1/4 にして読んでから、元の大きさで合わせ直す。
+    length：長さの見当（px。0：分からないので、どの大きさでも試す）"""
+    for k in ((1, 2, 4) if not length else (1,) if length < MIDDLE else (2,) if length < 2 * MIDDLE else (4,)):
         if k > 1 and min(f.shape[:2]) < k * 2 * SIDE:
             break
         got = _drawn(_small(f, k))
@@ -463,31 +482,63 @@ def _paths(move: np.ndarray, ways: np.ndarray) -> np.ndarray:
     return np.einsum("tk,nak->nta", move, ways)
 
 
-def _fitted(shapes: np.ndarray, ways: np.ndarray, tips: np.ndarray, pool) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """場所ごとに起こした広がり shapes に、いちばん多くの場所で合う、1 つのカメラの動き：(動き, 場所ごとの合い, ぶれ無しと見た時の合い)"""
+def _fitted(shapes: np.ndarray, ways: np.ndarray, tips: np.ndarray, pool, others: tuple | None = None) -> tuple:
+    """場所ごとに起こした広がり shapes に、いちばん多くの場所で合う、1 つのカメラの動き：(動き, 場所ごとの合い, 手ぶれではなく全方向に同じだけのぼけと見た時の合い, 動きの悪さを測る関数)。others：合いを調べる場所を、合わせた場所と別にする時（広がり, 行列, 太さ）"""
     n = shapes.shape[1] // 2 + 3
-    g, wide = np.arange(-n, n + 1), 2 * (tips ** 2 + 2 * EASY ** 2)[:, None, None]
-    want = np.stack([cv2.GaussianBlur(np.pad(k, 3), (0, 0), EASY) for k in shapes])
-    want /= np.sqrt((want ** 2).sum((1, 2), keepdims=True))
+    g = np.arange(-n, n + 1)
+
+    def ready(shapes, ways, tips):
+        want = np.stack([cv2.GaussianBlur(np.pad(k, 3), (0, 0), EASY) for k in shapes])
+        return want / np.sqrt((want ** 2).sum((1, 2), keepdims=True)), ways, 2 * (tips ** 2 + 2 * EASY ** 2)[:, None, None]
+    mine = ready(shapes, ways, tips)
     fine = np.stack([np.interp(np.linspace(0, POINTS - 1, 8 * POINTS - 7), np.arange(POINTS), e) for e in np.eye(POINTS)], 1)
 
-    def alike(move):
+    def alike(move, slope=False, more=0., of=mine):
+        want, ways, wide = of
+        wide = wide + 2 * more
         q = np.einsum("ut,ntk->nuk", fine, _paths(move, ways))
         q = q - q.mean(1, keepdims=True)
-        x, y = (np.exp(-(g - q[:, :, i:i + 1]) ** 2 / wide) for i in (0, 1))
-        k = np.einsum("nuj,nui->nji", y, x)
-        return (k * want).sum((1, 2)) / np.sqrt((k * k).sum((1, 2)))
+        dx, dy = (g - q[:, :, i:i + 1] for i in (0, 1))
+        x, y = np.exp(-dx ** 2 / wide), np.exp(-dy ** 2 / wide)
+        k = y.transpose(0, 2, 1) @ x
+        size = np.sqrt((k * k).sum((1, 2)))
+        hit = (k * want).sum((1, 2)) / size
+        if not slope:
+            return hit
+        G = (want - (hit / size)[:, None, None] * k) / size[:, None, None]         # 合いを、広がりの各点で微分した物
+        a = np.stack([((y @ G) * x * dx).sum(2), ((x @ G.transpose(0, 2, 1)) * y * dy).sum(2)], 2) * 2 / wide
+        a = (a - a.mean(1, keepdims=True)) * (hit > .5)[:, None, None]
+        return hit, np.einsum("ut,nuk,nkm->tm", fine, a, ways)
 
-    def cost(v):
-        m = v.reshape(POINTS, 6)
-        return -np.maximum(alike(m) - .5, 0).mean() + 4e-4 * (np.diff(m, 2, axis=0) ** 2).sum() + 3e-5 * (np.ptp(m[:, 2:], axis=0) ** 2).sum()
+    def cost(v, free, slope=True):
+        m = np.zeros((POINTS, 6))
+        m[:, :free] = v.reshape(POINTS, free)
+        bend, far = np.diff(m, 2, axis=0), np.ptp(m[:, 2:], axis=0)
+        got = alike(m, slope)
+        J = -np.maximum((got[0] if slope else got) - .5, 0).mean() + 4e-4 * (bend ** 2).sum() + STIFF * (far ** 2).sum()
+        if not slope:
+            return J
+        d = -got[1] / len(ways)
+        for n, c in enumerate((1, -2, 1)):
+            d[n:n + POINTS - 2] += 8e-4 * c * bend
+        d[m[:, 2:].argmax(0), np.arange(2, 6)] += 2 * STIFF * far
+        d[m[:, 2:].argmin(0), np.arange(2, 6)] -= 2 * STIFF * far
+        return J, d[:, :free].ravel()
     t = np.linspace(-.5, .5, POINTS)[:, None]
-    tries = [t * np.float64([[r * np.cos(a), r * np.sin(a), 0, turn, -turn, 0]]) for r in (.1, 2, 4, 6, 10, 15, 20)
-             for a in np.radians(range(0, 180, 15)) for turn in (-12, -8, -4, -2, 0, 2, 4, 8, 12)]
-    tries = [m for _, m in sorted(zip(pool.map(cost, tries), tries), key=lambda q: q[0])[:12:3]]
-    best = min(pool.map(lambda m: minimize(cost, m.ravel(), method="BFGS", options=dict(maxiter=40)), tries), key=lambda o: o.fun).x.reshape(POINTS, 6)
+    found = []
+    for free, turns in ((2, (0,)), (6, (-12, -8, -4, -2, 0, 2, 4, 8, 12))):       # 絵の全体が同じ道のり・場所で違う道のり
+        tries = [(t * np.float64([[r * np.cos(a), r * np.sin(a), 0, turn, -turn, 0]]))[:, :free] for r in (.1, 2, 4, 6, 10, 15, 20)
+                 for a in np.radians(range(0, 180, 15)) for turn in turns]
+        tries = [m for _, m in sorted(zip(pool.map(lambda m: cost(m, free, False), tries), tries), key=lambda q: q[0])[:12:3]]                       # noqa: B023
+        found.append(min(pool.map(lambda m: minimize(cost, m.ravel(), (free,), jac=True, method="BFGS", options=dict(maxiter=60)), tries), key=lambda o: o.fun))                # noqa: B023
+    same, each = found
+    best = np.zeros((POINTS, 6))
+    best[:, :2] = same.x.reshape(POINTS, 2)
+    if len(ways) >= ENOUGH and each.fun < same.fun - BETTER:
+        best = each.x.reshape(POINTS, 6)
     best = best - _middle(best)
-    return best, alike(best), alike(np.zeros((POINTS, 6)))
+    of = ready(*others) if others else mine
+    return best, alike(best, of=of), max((alike(np.zeros((POINTS, 6)), more=q * q, of=of) for q in ROUNDS), key=np.mean), cost
 
 
 def _sparse(y: np.ndarray, path: np.ndarray, size: tuple, pad: int) -> float:
@@ -498,9 +549,63 @@ def _sparse(y: np.ndarray, path: np.ndarray, size: tuple, pad: int) -> float:
     return float(np.log(np.sqrt(g).mean() / np.sqrt(g.mean())))
 
 
-def _camera(f: np.ndarray, say=None) -> Shake | None:
+class _Clear(Look):
+    """写真の、ひとつの場所：道のりの良さを、戻した絵の傾きの偏り（_sparse と同じ）で測る"""
+
+    def rates(s, paths: np.ndarray, tip: float = TIP) -> tuple[np.ndarray, np.ndarray]:
+        A = np.stack([wave(p, tip, *s.size) for p in paths])
+        AA, B, two = np.abs(A) ** 2 / s.noise ** 2, np.conj(A) / s.noise ** 2, dict(s=s.size, axes=(1, 2))
+        own, seen = np.s_[:, s.own[0], s.own[1]], np.s_[:, s.seen[0], s.seen[1]]
+        Fa, X = FT.rfft2(s.wide)[None], np.broadcast_to(s.wide, (len(A), *s.size))
+        for be in np.float32(np.repeat((.002, .008, .032, .128), 2)):
+            x, y = _gaps(X)
+            t = np.maximum(1 - np.float32(.2) / be * (x * x + y * y + np.float32(1e-12)) ** np.float32(-.75), 0)
+            F = (B * Fa + be * FT.rfft2(_back(x * t, y * t), axes=(1, 2))) / (AA + be * s.D + np.float32(1e-6))
+            X, a = FT.irfft2(F, **two), FT.irfft2(F * A, **two)
+            off, a[own] = a[own] - s.y, s.y
+            Fa = FT.rfft2(a, axes=(1, 2))
+        h, w = s.size
+        soft = np.float32(np.exp(-2 * np.pi ** 2 * (np.fft.fftfreq(h)[:, None] ** 2 + np.fft.rfftfreq(w)[None] ** 2)))
+        x, y = (v[seen] for v in _gaps(FT.irfft2(F * soft, **two)))
+        g, off = x * x + y * y, np.sqrt((off ** 2).mean((1, 2))) / s.noise
+        return np.log(np.sqrt(g).mean((1, 2)) / np.sqrt(g.mean((1, 2)))) + .03 * np.maximum(off - 1, 0) ** 2, off
+
+
+def _polished(looks: list[Look], ways: np.ndarray, move: np.ndarray, cost, pool) -> np.ndarray:
+    """動きを、戻した絵がすっきりする向きへ磨く。cost：場所ごとに起こした広がりとの合い（離れすぎないように、いっしょに見る）"""
+    free, near = move.shape[1], np.eye(2 * POINTS).reshape(-1, POINTS, 2) * .15
+    time = np.stack([np.cos(np.pi * k * (np.arange(POINTS) + .5) / POINTS) for k in range(1, POINTS)], 1) * [1, .7, .5, .35, .25]                       # ゆっくりした動きほど、大きく動かす
+    size, best = np.float64([1, 1, 2, 2, 2, 2])[:free], [np.inf, move, 0]
+
+    def one(q):
+        look, path = q
+        v = np.concatenate([path[None], path + near])
+        v = np.concatenate([look.rates(v[i:i + 5])[0] for i in range(0, len(v), 5)])
+        return v[0], ((v[1:] - v[0]) / .15).reshape(POINTS, 2)
+
+    def both(q):
+        m = move + time @ q.reshape(-1, free) * size
+        v, d = zip(*pool.map(one, zip(looks, _paths(m, ways[:, :, :free]))))
+        far, pull = cost(m.ravel(), free)
+        J, G = np.mean(v) + HOLD * far, np.einsum("ntx,nxk->tk", d, ways[:, :, :free]) / len(looks) + HOLD * pull.reshape(POINTS, free)
+        best[2] += 1
+        if J < best[0]:
+            best[:2] = J, m
+        if best[2] >= 15:
+            raise StopIteration
+        return 60 * J, 60 * (time.T @ G * size).ravel()
+    try:
+        minimize(both, np.zeros((POINTS - 1) * free), jac=True, method="BFGS", options=dict(maxiter=15))
+    except StopIteration:
+        pass
+    return best[1] - _middle(best[1])
+
+
+def _camera(f: np.ndarray, say=None, lit: bool = False) -> Shake | None:
     """写真 f の、カメラの動き：場所ごとに別々に起こしたぶれの広がりが、1 つの動きで説明できる時だけ返す"""
     y = ycc(f)[..., 0]
+    if lit:                                                                        # 光の量（ぶれは、この上で足し合わされている）にしてから読む
+        y = 255 * (np.clip(y, 0, 255) / 255) ** TONE
     side = min(PATCH, min(y.shape) * 2 // 3)
     with ThreadPoolExecutor(min(cpu_count() or 1, 8)) as pool:
         shapes, middles, tips = [], [], []
@@ -514,17 +619,25 @@ def _camera(f: np.ndarray, say=None) -> Shake | None:
             shapes += pool.map(one, at)
             middles += [(i + n / 2, j + n / 2) for j, i in at]
             tips += [(TIP ** 2 + soft ** 2) ** .5] * len(at)
-        move, hit, none = _fitted(np.stack(shapes), _ways(y.shape, middles), np.float64(tips), pool)
+        shapes, ways, tips = np.stack(shapes), _ways(y.shape, middles), np.float64(tips)
+        move, hit, none, cost = _fitted(shapes, ways, tips, pool)
+        half = np.sum(np.int64(middles) // side, 1) % 2 == 0                       # 市松に分けて、片方の場所だけで読んだ動きが、もう片方の場所に合うか
+        told = np.mean([v for a in (half, ~half) if 3 < a.sum() < len(a) - 3 for v in np.subtract(*_fitted(shapes[a], ways[a], tips[a], pool, (shapes[~a], ways[~a], tips[~a]))[1:3])] or [0.])
         at = _spots(_even(y, 1.), side)
         ways, pad = _ways(y.shape, [(i + side / 2, j + side / 2) for j, i in at]), REACH * 2
         size = (FT.next_fast_len(side + 2 * pad, True),) * 2
         cuts = [y[j:j + side, i:i + side] for j, i in at]
         clear = [np.mean(list(pool.map(lambda q: _sparse(q[0], q[1], size, pad), zip(cuts, _paths(move * k, ways))))) for k in (0, *GROW)]      # noqa: B023
-    k = GROW[int(np.argmin(clear[1:]))]
-    got = Shake(move * k, TIP, clear[0] - min(clear[1:]), True, y.shape)
+        k = GROW[int(np.argmin(clear[1:]))]
+        move = (move if move[:, 2:].any() else move[:, :2]) * k
+        if lit and told > TRUE and clear[0] - min(clear[1:]) > CLEARER:
+            move = _polished([_Clear(q, 2.) for q in cuts[:8]], ways[:8], move, cost, pool)
+    got = Shake(move, TIP, clear[0] - min(clear[1:]), True, y.shape)
     if say:                                                                        # 境目を決め直す時に、数字を見る
-        say(f"票 {len(hit)} 合い {np.median(hit):.2f} .8以上 {(hit > .8).mean():.0%} 無しとの差 {(hit - none).mean():+.3f} 長さ×{k} {got.length:.1f}（{got.lengths.min():.0f}〜{got.lengths.max():.0f}） すっきり {got.gain:+.3f}")
-    return got if got.length > SHORTEST and got.gain > CLEARER and (hit > .8).mean() > HALF else None
+        say(f"{'光' if lit else '数'} {'場所ごと' if move.shape[1] > 2 else '全体同じ'} 票 {len(hit)} 合い {np.median(hit):.2f} .8以上 {(hit > .8).mean():.0%} 丸との差 {(hit - none).mean():+.3f} 長さ×{k} {got.length:.1f}（{got.lengths.min():.0f}〜{got.lengths.max():.0f}） すっきり {got.gain:+.3f} 半分で当てる {told:+.4f}")
+    got.told = float(told)
+    got.sure = len(hit) >= ENOUGH and bool(got.length > SHORTEST and told > TRUE and got.gain > CLEARER and (hit > .8).mean() > HALF)
+    return got if len(hit) >= ENOUGH else None
 
 
 def steady(pic: np.ndarray, shake: Shake, noise: float | None = None, flat: float | None = None) -> np.ndarray:
@@ -532,6 +645,10 @@ def steady(pic: np.ndarray, shake: Shake, noise: float | None = None, flat: floa
     f = np.float32(pic[..., :3])
     h, w = f.shape[:2]
     noise, flat = max(float(noise or noise_of(f)), CAMERA if shake.light else QUIET), flat or FLATS[shake.light]
+    k = max(1., max(h, w) / LONG)
+    if shake.light and k > 1:                                                      # 写真：読んだ大きさで戻し、それより細かい所（手ぶれで消えているか、雑音）は、元の写真のまま足す
+        small = _small(f, k)
+        return np.clip(f + cv2.resize(steady(small, replace(shake.scaled(1 / k), shape=small.shape[:2]), noise, flat) - small, (w, h), interpolation=cv2.INTER_CUBIC), 0, 255)
     cell = max(ceil(max(h, w) / 8), 128) if shake.move.shape[1] > 2 else CELL     # 場所で変わるぶれは、細かく分ける
     over = cell // 2 if shake.move.shape[1] > 2 else 0                             # となりと、なめらかに混ぜる幅
     cells = [(j, i) for j in range(-over // 2, h, cell) for i in range(-over // 2, w, cell)]
@@ -557,16 +674,18 @@ def _steady(f, path, noise, flat, light):
     h, w = f.shape[:2]
     p = int(np.abs(path).max()) + 12
     size = FT.next_fast_len(h + 2 * p, True), FT.next_fast_len(w + 2 * p, True)
-    X = rgb(_solved(ycc(f), path, noise, flat, p, size))
-    if light:                                                                      # 光の量で足し合わされた時の明るさとの差を、入力に足しながら、くり返す
+    y = ycc(f)
+    if light:                                                                      # 明暗の強い所ほど、さざ波が出やすいので、面を平らにする
+        flat = flat * max(float((y[..., 0] - cv2.GaussianBlur(y[..., 0], (0, 0), 10)).std()) / PALE, 1) ** 2
+    X = rgb(_solved(y, path, noise, flat, p, size))
+    if light:                                                                      # 光の量で足し合わされた時の明るさとの差を、入力に足して、もう一度（何度もくり返すと、さざ波が増える）
         A = wave(path, TIP, *size)[..., None]
 
         def blur(x):
             x = cv2.copyMakeBorder(x, p, size[0] - h - p, p, size[1] - w - p, cv2.BORDER_REFLECT_101)
             return FT.irfft2(FT.rfft2(x, axes=(0, 1)) * A, s=size, axes=(0, 1))[p:p + h, p:p + w]
-        for _ in range(AROUND):
-            x = np.clip(X, 0, 255) / 255
-            X = rgb(_solved(ycc(f + 255 * (blur(x) - np.clip(blur(x ** TONE), 0, 1) ** (1 / TONE))), path, noise, flat, p, size))
+        x = np.clip(X, 0, 255) / 255
+        X = rgb(_solved(ycc(f + 255 * (blur(x) - np.clip(blur(x ** TONE), 0, 1) ** (1 / TONE))), path, noise, flat, p, size))
     return np.clip(X, 0, 255)
 
 
@@ -575,6 +694,7 @@ def _solved(f, path, noise, flat, p, size):
     h, w = f.shape[:2]
     a = X = cv2.copyMakeBorder(f, p, size[0] - h - p, p, size[1] - w - p, cv2.BORDER_REFLECT_101).reshape(*size, -1)
     A, D, own = wave(path, TIP, *size)[..., None], _steep(*size)[..., None], np.s_[p:p + h, p:p + w]
+    noise = noise * np.float32([1, COLOR, COLOR])[:f.shape[2] if f.ndim > 2 else 1]                                     # 色は、しまが目立つので控えめに戻す
     AA, B = np.abs(A) ** 2 / noise ** 2, np.conj(A) / noise ** 2
     for be in (.0005, *STEPS):
         den = 1 / (AA + be * D + 1e-6)

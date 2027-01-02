@@ -19,8 +19,8 @@ import hard  # noqa: E402
 from zrebytescale import shake as K  # noqa: E402
 
 U, KINDS = hard.U, {"l5": (5, .45), "l9": (9, 2.), "l16": (16, .2), "c8": (8, None), "c14": (14, None), "l7n": (7, 1.2), "l7j": (7, 1.2),
-                    "no": (0, 0), "g12": (0, 0), "g2j": (0, 0)}                           # the length and angle of a straight shake; None: a curved one
-NOTE = {"l7n": "noise 4", "l7j": "JPEG 85", "no": "sharp", "g12": "blurred 1.2 px", "g2j": "blurred 2 px, JPEG 80"}
+                    "hand": (10, None), "no": (0, 0), "g12": (0, 0), "g2j": (0, 0)}                           # the length and angle of a straight shake; None: a curved one
+NOTE = {"hand": "a phone that turns while it takes the photo: different at every place, JPEG 90", "l7n": "noise 4", "l7j": "JPEG 85", "no": "sharp", "g12": "blurred 1.2 px", "g2j": "blurred 2 px, JPEG 80"}
 
 
 def curve(r, long: float) -> np.ndarray:
@@ -34,8 +34,29 @@ def curve(r, long: float) -> np.ndarray:
     return q - q.mean(0)
 
 
+def turned(big: np.ndarray, seed: int) -> tuple[np.ndarray, np.ndarray]:
+    """A photo taken while the camera moves and turns: every place has its own path, and the light is summed (the picture; the true motion, K.Shake.move)"""
+    r, fine, steps = np.random.default_rng(seed), 2, 60
+    a = (np.float32(hard.shrink(big, U // fine)) / 255) ** K.TONE
+    h, w = a.shape[:2]
+    roll, wave = r.choice((-1, 1)) * 5, r.uniform(-1, 1, 2)                         # px at the corners of the picture
+    t = np.linspace(-.5, .5, K.POINTS)[:, None]
+    move = t * np.float64([[3, 9, 0, roll, -roll, 0]]) + np.cos(2 * np.pi * t) * np.float64([[*wave, 0, 0, 0, 0]])
+    move -= move.mean(0)
+    y, x = np.float32(np.mgrid[:h, :w])
+    u, v, out = (x - w / 2) / np.float32(np.hypot(h, w) / 2), (y - h / 2) / np.float32(np.hypot(h, w) / 2), 0
+    for s in np.linspace(0, K.POINTS - 1, steps):
+        m = fine * np.float32([np.interp(s, np.arange(K.POINTS), c) for c in move.T])
+        out = out + cv2.remap(a, x - m[0] - u * m[2] - v * m[4], y - m[1] - u * m[3] - v * m[5], cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101)
+    a = 255 * (cv2.resize(out / steps, None, fx=1 / fine, fy=1 / fine, interpolation=cv2.INTER_AREA)) ** (1 / K.TONE)
+    a = compare.u8(a + r.normal(0, 1.5, a.shape))
+    return cv2.imdecode(cv2.imencode(".jpg", a[..., ::-1], [cv2.IMWRITE_JPEG_QUALITY, 90])[1], 1)[..., ::-1].copy(), move
+
+
 def shaken(big: np.ndarray, kind: str, seed: int) -> tuple[np.ndarray, np.ndarray]:
     """(the picture, U times finer, shaken, shrunk and damaged; the true path)"""
+    if kind == "hand":
+        return turned(big, seed)
     r = np.random.default_rng(seed)
     long, angle = KINDS[kind]
     path = curve(r, long) if angle is None else np.linspace(-.5, .5, 1200)[:, None] * long * np.float64([[np.cos(angle), np.sin(angle)]])
@@ -61,7 +82,7 @@ def main() -> None:
             begin = time.time()
             got = K.read(pic)
             sec, before = time.time() - begin, compare.score(pic, t)[0]
-            best = compare.score(K.steady(pic, K.Shake(path[::6], K.TIP, 0)), t)[0] if KINDS[kind][0] else before
+            best = compare.score(K.steady(pic, K.Shake(path, K.TIP, 0, True, pic.shape[:2]) if kind == "hand" else K.Shake(path[::6], K.TIP, 0)), t)[0] if KINDS[kind][0] else before
             print(f"{kind:4s}{name:8s}{before:6.1f} → {compare.score(K.steady(pic, got), t)[0] if got else before:5.1f}（known: {best:5.1f}）",
                   str(got.dict()) if got else "left alone", NOTE.get(kind, ""), f"{sec:.0f} s", flush=True)
 
