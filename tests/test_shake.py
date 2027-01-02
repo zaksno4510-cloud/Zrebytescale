@@ -25,7 +25,7 @@ def scene(name, kind):
     return *B.shaken(big, kind, 3)[:1], compare.u8(hard.shrink(big, B.U)), B.shaken(big, kind, 3)[1]
 
 
-@pytest.mark.parametrize("name, kind", (("kanban", "l9"), ("kao", "c14")))
+@pytest.mark.parametrize("name, kind", (("kao", "l9"), ("kao", "c8")))
 def test_the_path_is_read_from_the_picture_alone_and_undone(name, kind):
     pic, true, path = scene(name, kind)
     got, long = K.read(pic), B.KINDS[kind][0]
@@ -39,7 +39,8 @@ def test_the_path_is_read_from_the_picture_alone_and_undone(name, kind):
 @lru_cache
 def photo():
     """(カメラが回りながら撮った写真, ぶれの無い写真, 本当の動き)"""
-    big = B.drawn("sheet", 3)[160 * 8:800 * 8, 160 * 8:800 * 8]
+    big = B.drawn("sheet", 3, ("iro",) * 4)                                               # 字の絵は、書体の無い機械では描けない
+    big = big[160 * 8:800 * 8, 160 * 8:800 * 8]
     pic, move = B.turned(big, 3, roll=10)
     return pic, compare.u8(hard.shrink(big, B.U)), K.Shake(move, K.TIP, 0, True, pic.shape[:2])
 
@@ -51,8 +52,8 @@ def test_a_photo_shaken_differently_at_every_place_is_read_as_one_movement():
     places = [(x, y) for x in (128, 512) for y in (128, 512)]
     a, b, c = (np.stack([K.spread(p, 1., 20) for p in s.at(places)]) for s in (got, real, K.replace(real, move=real.path)))
     like, same = ((q * b).sum((1, 2)) / np.sqrt((q * q).sum((1, 2)) * (b * b).sum((1, 2))) for q in (a, c))
-    assert like.min() > .7 and like.mean() > same.mean() + .08                      # 隅ごとに違う広がりを、真ん中の道のりをどこにでも当てはめるより、よく言い当てる
-    assert compare.score(K.steady(pic, got), true)[0] > compare.score(pic, true)[0] + .2
+    assert like.min() > .9 and same.max() < .9                                       # 隅ごとに違う広がりを、真ん中の道のりをどこにでも当てはめるより、よく言い当てる
+    assert compare.score(K.steady(pic, got), true)[0] > compare.score(pic, true)[0] + 3
     q = got.dict()
     assert q["least"] < q["length"] < q["most"] and f"（場所により {q['least']}〜{q['most']}）" in K.told(q)
 
@@ -74,7 +75,7 @@ def test_a_photo_that_is_only_blurred_is_not_called_shaken():
         assert got.length < 1 or not got.sure
 
 
-@pytest.mark.parametrize("name, kind", (("kao", "no"), ("kanban", "g12"), ("moyo", "no")))
+@pytest.mark.parametrize("name, kind", (("kao", "no"), ("kao", "g12"), ("moyo", "no")))
 def test_a_picture_that_is_not_shaken_is_left_alone(name, kind):
     pic = scene(name, kind)[0]
     out, told = K.unshaken(pic)
@@ -82,7 +83,7 @@ def test_a_picture_that_is_not_shaken_is_left_alone(name, kind):
 
 
 def test_a_picture_in_which_only_a_part_moved_is_left_alone():
-    (moved, still, _), pic = scene("kanban", "l9"), scene("kanban", "no")[0].copy()
+    (moved, still, _), pic = scene("kao", "l9"), scene("kao", "no")[0].copy()
     pic[60:150, 60:150] = moved[60:150, 60:150]
     assert K.read(pic) is None
 
@@ -97,21 +98,21 @@ def test_cels_and_cutouts_are_not_looked_at(monkeypatch):
 
 
 def test_large_pictures_are_undone_in_cells_without_seams(monkeypatch):
-    pic = np.float32(scene("kanban", "l9")[0])
-    shake = K.Shake(scene("kanban", "l9")[2][::6], K.TIP, 0)
+    pic = np.float32(scene("kao", "l9")[0])
+    shake = K.Shake(scene("kao", "l9")[2][::6], K.TIP, 0)
     whole = K.steady(pic, shake, 1.5)
     assert whole.dtype == np.float32 and whole.shape == pic.shape
     monkeypatch.setattr(K, "CELL", 120)
     parts = K.steady(pic, shake, 1.5)
     step = [np.abs(np.diff(a, axis=n))[(slice(20, -20), 119) if n else (119, slice(20, -20))].mean() for a in (whole, parts) for n in (0, 1)]
     assert step[2] < 1.15 * step[0] and step[3] < 1.15 * step[1]
-    true = scene("kanban", "l9")[1]
+    true = scene("kao", "l9")[1]
     assert compare.score(parts, true)[0] > compare.score(whole, true)[0] - .5
 
 
 def test_the_folder_undoes_it_when_asked_and_keeps_the_original(tmp_path, monkeypatch, capsys):
     """読む所は上で確かめたので、ここでは、読んだ後の流れだけを見る"""
-    pic, true, path = scene("kanban", "l9")
+    pic, true, path = scene("kao", "l9")
     seen = K.Shake(path[::6], K.TIP, .1)
     monkeypatch.setattr(K, "read", lambda p: seen if np.array_equal(p[..., :3], pic) else None)
     (tmp_path / "in").mkdir()
@@ -134,7 +135,7 @@ def test_the_folder_undoes_it_when_asked_and_keeps_the_original(tmp_path, monkey
 
 
 def test_numbered_pictures_are_undone_too(tmp_path, monkeypatch):
-    pic, _, path = scene("kanban", "l9")
+    pic, _, path = scene("kao", "l9")
     monkeypatch.setattr(K, "read", lambda p: K.Shake(path[::6], K.TIP, .1))
     (tmp_path / "in").mkdir()
     for n in range(3):

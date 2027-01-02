@@ -34,11 +34,11 @@ def curve(r, long: float) -> np.ndarray:
     return q - q.mean(0)
 
 
-def drawn(name: str, seed: int) -> np.ndarray:
+def drawn(name: str, seed: int, sheet=("moji", "sen", "ha", "iro")) -> np.ndarray:
     """A picture, U times finer. "sheet": letters, line art, leaves and colour patches side by side (960 x 960 input px)"""
     if name != "sheet":
         return compare.drawn(name, seed)
-    return np.vstack([np.hstack([compare.drawn(n, seed + i) for i, n in enumerate(row)]) for row in (("moji", "sen"), ("ha", "iro"))])
+    return np.vstack([np.hstack([compare.drawn(n, seed + i) for i, n in enumerate(row)]) for row in (sheet[:2], sheet[2:])])
 
 
 def turned(big: np.ndarray, seed: int, roll: float = 5) -> tuple[np.ndarray, np.ndarray]:

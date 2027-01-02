@@ -378,8 +378,10 @@ def read(pic: np.ndarray) -> Shake | None:
 def _read(f: np.ndarray) -> Shake | None:
     k = max(1., max(f.shape[:2]) / LONG)
     got = _camera(_small(f, k)) if min(f.shape[:2]) / k >= 2 * LEAST else None
-    if got and got.length < 1:                                                     # どの場所も、動いていない
-        return None
+    if got and got.length < 1:                                                     # どの場所も、動いていない：光の量でも、少しだけ読んで確かめる
+        look = _camera(_small(f, k), lit=True, votes=VOTES[:2])
+        if not look or look.length < 1:
+            return None
     photo = False
     if got and got.told < PLENTY:                                                  # 明暗の強い写真は、光の量で読む方が合う
         lit = _camera(_small(f, k), lit=True)
@@ -608,7 +610,7 @@ def _polished(looks: list[Look], ways: np.ndarray, move: np.ndarray, cost, pool)
     return best[1] - _middle(best[1])
 
 
-def _camera(f: np.ndarray, say=None, lit: bool = False) -> Shake | None:
+def _camera(f: np.ndarray, say=None, lit: bool = False, votes: tuple = VOTES) -> Shake | None:
     """写真 f の、カメラの動き：場所ごとに別々に起こしたぶれの広がりが、1 つの動きで説明できる時だけ返す"""
     y = ycc(f)[..., 0]
     if lit:                                                                        # 光の量（ぶれは、この上で足し合わされている）にしてから読む
@@ -616,7 +618,7 @@ def _camera(f: np.ndarray, say=None, lit: bool = False) -> Shake | None:
     side = min(PATCH, min(y.shape) * 2 // 3)
     with ThreadPoolExecutor(min(cpu_count() or 1, 8)) as pool:
         shapes, middles, tips = [], [], []
-        for soft, part, lam in VOTES:
+        for soft, part, lam in votes:
             q, n = _even(y, soft), int(side * part)
             at = _spots(q, n)
 
@@ -644,7 +646,7 @@ def _camera(f: np.ndarray, say=None, lit: bool = False) -> Shake | None:
         say(f"{'光' if lit else '数'} {'場所ごと' if move.shape[1] > 2 else '全体同じ'} 票 {len(hit)} 合い {np.median(hit):.2f} .8以上 {(hit > .8).mean():.0%} 丸との差 {(hit - none).mean():+.3f} 長さ×{k} {got.length:.1f}（{got.lengths.min():.0f}〜{got.lengths.max():.0f}） すっきり {got.gain:+.3f} 半分で当てる {told:+.4f}")
     got.told = float(told)
     got.sure = len(hit) >= ENOUGH and bool(got.length > SHORTEST and told > TRUE and got.gain > CLEARER and (hit > .8).mean() > HALF)
-    return got if len(hit) >= ENOUGH else None
+    return got if len(hit) * len(VOTES) >= ENOUGH * len(votes) else None
 
 
 def steady(pic: np.ndarray, shake: Shake, noise: float | None = None, flat: float | None = None) -> np.ndarray:
