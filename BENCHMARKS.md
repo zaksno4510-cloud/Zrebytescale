@@ -107,7 +107,7 @@ Nothing but the picture is given: direction, length and curve of the shake are r
 
 - "Repaired" counts the pictures in which the shake was recognised with certainty. The others are returned as they were. None of the 55 pictures became worse, and no unshaken picture was mistaken for a shaken one. One sharp picture of cloth was mistaken at first; the check that now prevents this was added because of it, so that row is not an independent test. Apart from this table, 12 more sharp pictures of cloth and patterns were all left alone.
 - **Small letters usually stay unreadable**, even when the smear is gone: their strokes had already run into each other.
-- Tried on 7 shaken photos of a screen, taken with a phone [private pictures]: 1 became mostly readable, 2 became clearer without becoming readable, 4 were left alone (short shake, or a turn around a sharp centre).
+- Tried on 7 shaken photos of a screen, taken with a phone [private pictures]: in 1 some of the lines became readable, with ghosts and ripples around them, 2 became clearer without becoming readable, 4 were left alone (short shake, or a turn around a sharp centre).
 
 ### Eight hand-held photos into one, 2x
 
