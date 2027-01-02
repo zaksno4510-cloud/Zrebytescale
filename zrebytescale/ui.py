@@ -20,7 +20,7 @@ import threading
 import time
 import webbrowser
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -32,6 +32,7 @@ from . import __version__, origin
 from . import skyfile as F
 from .draw import picfile as PF
 from .draw.enlargefolder import MAPS
+from .shake import HandError, by_hand
 
 PICTURE = tuple(PF.SUFFIXES)
 SKY = F.FITS + (".ser",)
@@ -40,7 +41,7 @@ SHOWN = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".web
 METHODS = {"auto": "標準", "kirei": "イラスト補正", "kukkiri": "輪郭強調"}
 MAP_NAME = "由来マップ"
 NAMES = ((origin.ENDING, "_" + MAP_NAME), ("一番よい1コマ", "最良フレーム"), ("描き直し_見やすい版", "視認性強調_描き直し"), ("合わない所", "不一致マップ"), ("重ねただけ", "合成のみ"), ("写真ごと", "画像別情報"), ("見る用", "表示用"), ("1コマ", "処理前"), ("_星.csv", "_恒星一覧.csv"))   # 命令の書く名前 → 画面での名前
-WORDS = NAMES + ((r"^元の絵に合わせて直した所：", "自動修正した範囲："), (r"^由来：.*$", ""), (r"手ぶれを戻した：", "手ぶれを補正しました："), (r"手ぶれは見つかりませんでした", "手ぶれは検出されませんでした"),
+WORDS = NAMES + ((r"^元の絵に合わせて直した所：", "自動修正した範囲："), (r"^由来：.*$", ""), (r"手ぶれを(?:、決めた通りに)?戻した：", "手ぶれを補正しました："), (r"透明な所のある絵の手ぶれは、戻せません", "透明な部分のある画像は、手ぶれを補正できません"), (r"手ぶれは見つかりませんでした", "手ぶれは検出されませんでした"),
     (r"。?ぶれたままの元の絵とは比べられないので、由来の地図は作りません|手ぶれを戻したので、由来の地図は作りません", "（由来マップは出力されません）"),                                   # 命令の説明 → 画面での言い方（由来の割合は、地図の横に出す）
     (r"^(.*)　枠 ([\d,]+)　(\d+) コマから　レンズのぼけ ([\d.]+) px　雑音 ([\d.]+)", r"対象範囲：\2　使用フレーム：\3　推定ぼけ量：\4 px　ノイズ量：\5"),
     (r"^\s*写っている細かさは、コマの画素のおよそ ([\d.]+) 倍まで。", r"有効解像度：処理前の約 \1 倍。"),
@@ -84,6 +85,7 @@ MOST = 3000                # 一度に足せる絵の数
 TELL = 1 << 20             # 指示の大きさの上限（バイト）
 WIDE = 3840, 2160
 BIG = 1 << 30              # 画面から送れる絵 1 枚の、大きさの上限（バイト）。動画と FITS は、空き容量まで
+TRIED = 200_000            # 手ぶれを合わせる時に、一度に試す広さ（px）。広いと、つまみに付いてこない
 SPARE = 2 << 30            # 受け取った後も、残しておく空き容量（バイト）
 
 
@@ -225,6 +227,7 @@ class Desk:
         self.jobs: OrderedDict[str, Job] = OrderedDict()
         self.films, self.looks, self.kept = {}, {}, OrderedDict()
         self.count, self.closing = 0, False
+        self.tuning, self.near = threading.Lock(), None
         self.bell = threading.Condition(self.lock)
         self.worker = threading.Thread(target=self._work, daemon=True)
         self.worker.start()
@@ -390,6 +393,49 @@ class Desk:
             self.looks[i.id] = [["ぼけ", step(d.blur, .5, .9, 1.6)], ["色にじみ", step(d.bleed, .9, 1.5, 2.4)], ["色むら", step(d.blots, .8, 2., 4.)], ["圧縮ノイズ", step(max(d.jpeg, .5 * d.pressed), .3, .55, .8)]]
         return self.looks[i.id]
 
+    def busiest(self, i: Item) -> dict:
+        """いちばん細かい物が写っている所（手ぶれを合わせる時に、初めに見せる）"""
+        a = self.pixels(i)[0]
+        k = max(1., max(a.shape[:2]) / 800)
+        g = cv2.cvtColor(cv2.resize(a, None, fx=1 / k, fy=1 / k, interpolation=cv2.INTER_AREA), cv2.COLOR_RGB2GRAY)
+        g = np.abs(np.float32(g) - cv2.GaussianBlur(np.float32(g), (0, 0), 3))
+        n = max(3, int(200 / k)) | 1
+        y, x = np.unravel_index(int(cv2.GaussianBlur(g, (0, 0), n / 2, borderType=cv2.BORDER_CONSTANT).argmax()), g.shape)
+        return {"x": int(x * k), "y": int(y * k)}
+
+    def pixels(self, i: Item) -> tuple[np.ndarray, float]:
+        """絵（RGB）と、その雑音。つまみを動かすたびに読み直さないように、1 枚だけ取っておく"""
+        from .stack import noise_of
+        key = i.path, i.path.stat().st_mtime_ns
+        with self.tuning:
+            if self.near is None or self.near[0] != key:
+                rgba = PF.read(i.path)[0]
+                if rgba.shape[2] == 4 and rgba[..., 3].min() < 255:
+                    raise UiError("透明な部分のある画像は、手ぶれを補正できません")
+                self.near = key, np.ascontiguousarray(rgba[..., :3]), noise_of(np.float32(rgba[..., :3]))
+            return self.near[1:]
+
+    def tuned(self, i: Item, box: tuple, value: str) -> tuple[bytes, str]:
+        """手ぶれを value の通りに戻した時の、box の中だけを試しに見せる"""
+        from scipy.fft import set_workers
+
+        from . import shake as K
+        a, noise = self.pixels(i)
+        h, w = a.shape[:2]
+        got = K.by_hand(value, (h, w))
+        x0, y0 = int(np.clip(box[0], 0, w - 1)), int(np.clip(box[1], 0, h - 1))
+        x1, y1 = int(np.clip(box[0] + box[2], x0 + 1, w)), int(np.clip(box[1] + box[3], y0 + 1, h))
+        m = int(2 * got.length) + 16                                     # まわりも少し入れて解く（端が乱れない）
+        l, t = max(x0 - m, 0), max(y0 - m, 0)
+        part = np.float32(a[t:y1 + m, l:x1 + m])
+        k = max(1., (part.shape[0] * part.shape[1] / TRIED) ** .5)        # 広い所は、小さくして見せる
+        part = K._small(part, k)
+        with set_workers(min(os.cpu_count() or 1, 8)):
+            out = K.steady(part, replace(got.scaled(1 / k), shape=part.shape[:2]), noise, small=max(1., K.shrunk(got, h, w) / k))
+        c, d = round((y0 - t) / k), round((x0 - l) / k)
+        out = out[c:c + max(1, round((y1 - y0) / k)), d:d + max(1, round((x1 - x0) / k))]
+        return cv2.imencode(".png", np.uint8(np.clip(np.rint(out), 0, 255))[..., ::-1], [cv2.IMWRITE_PNG_COMPRESSION, 1])[1].tobytes(), "image/png"
+
     # ── 仕事 ─────────────────────────────────────────
     def ask(self, q: dict) -> str:
         tab = q.get("tab")
@@ -423,6 +469,11 @@ class Desk:
                 more += ["--fit"]
             if q.get("unshake") and not str(q.get("text") or "").strip():
                 more += ["--unshake"]
+            if q.get("shake") and not str(q.get("text") or "").strip():
+                if not one:
+                    raise UiError("手動の手ぶれ補正は、1 件ずつ実行してください")
+                by_hand(q["shake"], (1, 1))
+                more = [v for v in more if v != "--unshake"] + ["--shake=" + str(q["shake"])]
             if q.get("map"):
                 more += ["--map"]
             if q.get("clear"):
@@ -711,7 +762,7 @@ def served(desk: Desk, port: int = 0) -> tuple[ThreadingHTTPServer, str]:
         def answer(self, work):
             try:
                 work()
-            except (UiError, F.SkyFileError, PF.PicFileError) as error:
+            except (UiError, HandError, F.SkyFileError, PF.PicFileError) as error:
                 self.say({"error": str(error)}, 400)
             except (BrokenPipeError, ConnectionResetError):
                 self.close_connection = True
@@ -739,6 +790,10 @@ def served(desk: Desk, port: int = 0) -> tuple[ThreadingHTTPServer, str]:
                 self.reply(*desk.frame(desk.item(q["i"]), int(q["n"]), most))
             elif path == "/api/movers":
                 self.say(desk.movers(desk.item(q["i"]), int(q["n"])))
+            elif path == "/api/busiest":
+                self.say(desk.busiest(desk.item(q["i"])))
+            elif path == "/api/tuned":
+                self.reply(*desk.tuned(desk.item(q["i"]), tuple(int(float(q[n])) for n in "xywh"), q["v"]))
             elif path == "/api/look":
                 self.say(desk.look(desk.item(q["i"])))
             elif path == "/api/made":

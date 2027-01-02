@@ -66,7 +66,8 @@ dl{margin:0;display:grid;grid-template-columns:auto 1fr;gap:3px 14px}dt{color:va
 .lv{display:inline-block;min-width:44px;padding:0 8px;border-radius:3px;font-size:12px;text-align:center;background:var(--idle)}.lv1{background:#fdf3d7}.lv2{background:#fbe0c2}.lv3{background:#f6cfcf}
 #care.map{background:transparent;color:var(--ink);font-weight:400;padding-left:0}#care .mark{display:inline-flex;align-items:center;gap:6px;margin-right:16px;white-space:nowrap}#care .mark i{width:14px;height:14px;border:1px solid var(--edge);border-radius:2px}
 img.grey{filter:grayscale(1)}img.veil{opacity:.55;mix-blend-mode:multiply}
-label.line{display:flex;align-items:center;gap:10px;min-height:34px}label.line input[type=range]{flex:1;accent-color:var(--main)}
+#dial{width:34px;height:34px;border:1px solid var(--edge);border-radius:50%;display:flex;align-items:center;justify-content:center}#dial i{width:24px;height:3px;border-radius:2px;background:var(--main)}.knob{flex:0 0 5.2em}.val{flex:0 0 3.6em;text-align:right;font-variant-numeric:tabular-nums}#wait{left:50%;top:auto;bottom:8px;transform:translateX(-50%)}.sheet.near #try{image-rendering:pixelated}
+label.line,div.line{display:flex;align-items:center;gap:10px;min-height:34px}label.line input[type=range]{flex:1;accent-color:var(--main)}
 input[type=checkbox]{width:18px;height:18px;accent-color:var(--main);flex:none}
 input[type=text],select{width:100%;min-height:38px;padding:0 10px;border-radius:4px;border:1px solid var(--edge);background:var(--pane)}
 progress{width:100%;height:8px;accent-color:var(--main)}
@@ -126,7 +127,8 @@ body.over main{box-shadow:inset 0 0 0 3px var(--main)}
 <tr><th>文字の修復</th><td>範囲内のつぶれた文字を、入力した文字で描き直します。画像全体を出力します。複数行は「|」で区切ります。拡大するときは、文字以外にも選択した補正モードを適用します。等倍では、文字以外は変更しません。</td></tr>
 <tr><th>拡大済みの画像</th><td>拡大した画像をもう一度拡大するより、元の画像から一度に拡大する方が、きれいに仕上がります。元の画像を追加して、必要な倍率を選んでください。</td></tr>
 <tr><th>由来マップ</th><td>処理結果の各部分が、元画像の情報か、補完された部分かを色で示します。<br>灰：元画像の情報　水色：推定による補完（元画像と矛盾しませんが、元画像だけでは確認できない細部）　橙：元画像との相違（描き足し・消失・色の変化）　緑：参照画像から補完　黄：入力した文字など<br>弱い違いは検出できない場合があります。圧縮された画像では、検出できる違いが大きめのものに限られます。</td></tr>
-<tr><th>手ぶれを補正</th><td>撮影時の手ぶれで流れた画像を、拡大の前に補正します。手ぶれが検出されない画像は変更しません。動いた人や車だけが流れた画像には効果がありません。小さな文字は、ぶれが大きいと読めるようには戻りません。1 枚あたり 10 秒〜1 分半ほど長くかかり、補正した画像では由来マップは出力されません。</td></tr>
+<tr><th>手ぶれ補正（自動）</th><td>撮影時の手ぶれで流れた画像を、拡大の前に補正します。手ぶれが検出されない画像は変更しません。動いた人や車だけが流れた画像には効果がありません。小さな文字は、ぶれが大きいと読めるようには戻りません。1 枚あたり 10 秒〜1 分半ほど長くかかり、補正した画像では由来マップは出力されません。</td></tr>
+<tr><th>手ぶれ補正（手動）</th><td>自動では検出できない短いぶれを、プレビューを見ながら補正します。<br>1. 点や細い線が伸びている方向に「角度」を合わせます。<br>2.「長さ」を短い値から少しずつ伸ばし、最もはっきり見える所で止めます。長すぎると、輪郭のまわりに縞や二重の線が出ます。<br>3. ざらつきや縞が目立つときは「滑らかさ」を上げます。<br>カメラで撮影した画像は「写真」、加工でぶれを付けた画像は「イラスト」を選択してください。プレビューは手ぶれ補正だけの結果です。画像ごとに 1 件ずつ実行してください。場所によってぶれ方が異なる写真は、全体を同時には補正できません。</td></tr>
 <tr><th>相違の自動修正</th><td>処理結果のうち、元画像と一致しなくなった部分だけを検出し、元画像に合わせて修正します。描き足しや消失を防ぐための機能で、通常の画像では見た目はほとんど変わりません。セル画像など色数の決まった画像と、文字の修復では使用しません。</td></tr>
 <tr><th>参照画像</th><td>同じ被写体の鮮明な画像を指定すると、同一と確認できた部分に限り、失われた細部を補います。</td></tr>
 </tbody></table>
@@ -179,9 +181,9 @@ const HOW=[['stack','写真・連番画像'],['sky','天体（恒星・星野）
 let over=false,S={items:[],jobs:[],out:''},live=false;
 const store=(()=>{try{return JSON.parse(localStorage.zrebytescale||'{}')}catch{return {}}})();
 const u={tab:'finish',view:'cut',split:50,zoom:1,x:0,y:0,on:{},checked:new Set(),box:{},at:{},draw:false,kind:null,hurts:{},movers:{},clear:[],text:'',seenJob:null,
- method:'kirei',scale:'2',strength:100,bokeh:false,map:false,fit:false,unshake:false,how:'stack',stackScale:2,moonScale:1,skyScale:2,best:100,area:'one',plain:false,kindF:'png',camScale:4,reach:30,...store};
-const keep=()=>{const q={};for(const k of ['tab','view','method','scale','strength','bokeh','map','fit','unshake','how','stackScale','moonScale','skyScale','best','area','plain','kindF','camScale','reach'])q[k]=u[k];try{localStorage.zrebytescale=JSON.stringify(q)}catch{}};
-if(!TABS[u.tab])u.tab='finish';
+ method:'kirei',scale:'2',strength:100,bokeh:false,map:false,fit:false,shake:'off',hand:{},tune:false,how:'stack',stackScale:2,moonScale:1,skyScale:2,best:100,area:'one',plain:false,kindF:'png',camScale:4,reach:30,...store};
+const keep=()=>{const q={};for(const k of ['tab','view','method','scale','strength','bokeh','map','fit','shake','how','stackScale','moonScale','skyScale','best','area','plain','kindF','camScale','reach'])q[k]=u[k];try{localStorage.zrebytescale=JSON.stringify(q)}catch{}};
+if(!TABS[u.tab])u.tab='finish';if(u.shake!=='auto')u.shake='off';
 const mine=()=>S.items.filter(i=>i.tab===u.tab),now=()=>mine().find(i=>i.id===u.on[u.tab])||mine()[0];
 const chosen=()=>{const a=mine();if(u.tab==='stack')return a.filter(i=>!u.checked.has('-'+i.id));if(u.tab==='camera')return now()?[now()]:[];const c=a.filter(i=>u.checked.has(i.id));return c.length?c:now()?[now()]:[]};
 const busy=j=>j.state==='待機中'||j.state==='処理中';
@@ -192,10 +194,38 @@ const jobOf=i=>{if(!i)return null;const J=[...S.jobs].reverse().filter(j=>j.tab=
 const madeOf=i=>{const j=jobOf(i);if(!j)return null;let list=j.made.map((m,n)=>({...m,n}));if(u.tab==='finish')return{j,list:[list.find(m=>m.of===i.id&&!m.map&&!/\.json$/.test(m.name)),list.find(m=>m.of===i.id&&m.map)].filter(Boolean)};return{j,list:list.filter(m=>/\.(png|jpe?g|tiff?|fits|webp|bmp|tga)$/i.test(m.name))}};
 const label=(m,j)=>{if(m.map)return'由来マップ';const t=m.name.replace(/\.\w+$/,'');return /_(処理前|最良フレーム)(_\d+)?$/.test(t)?'処理前':/_(視認性強調_描き直し|表示用)$/.test(t)?'視認性強調':/_不一致マップ$/.test(t)?'不一致マップ':/_合成のみ$/.test(t)?'合成のみ':'処理結果'};
 
+// ── 手ぶれを手動で合わせる ──
+const handOf=i=>u.hand[i.id]||(u.hand[i.id]={long:3,turn:0,smooth:2,drawn:false});
+const byHand=()=>u.tab==='finish'&&u.shake==='hand'&&chosen().length===1&&!u.text.trim();
+const tuning=()=>byHand()&&u.tune&&!u.draw;
+const valueOf=i=>{const h=handOf(i);return[h.long,h.turn,h.smooth].join()+(h.drawn?',絵':'')};
+let trying=false,again=0,tried='';
+async function aim(i){                                                // 細かい物が写っている所を、大きく見せる
+ let at={x:i.w/2,y:i.h/2};try{at=await api('/api/busiest?'+new URLSearchParams({i:i.id}))}catch(e){say(e.message)}
+ if(now()!==S.items.find(q=>q.id===i.id)||!tuning())return;const p=$('.pane');if(!p)return;const fit=Math.min(p.clientWidth/i.w,p.clientHeight/i.h),k=Math.max(fit,1.5);
+ u.zoom=Math.max(1,Math.min(40,k/fit));u.x=(i.w/2-at.x)*k;u.y=(i.h/2-at.y)*k;lay();if(lastShot)bars(lastShot)}
+function tryOut(){clearTimeout(again);again=setTimeout(async()=>{     // 見えている所だけを、今の設定で直して重ねる
+ const s=lastShot,i=s&&s.i,p=$('.pane'),e=$('#try');if(!i||!p||!e||!tuning())return;if(trying){tryOut();return}
+ const [k,L,T]=size,x=Math.max(0,Math.floor(-L/k)),y=Math.max(0,Math.floor(-T/k)),w=Math.min(i.w,Math.ceil((p.clientWidth-L)/k))-x,h=Math.min(i.h,Math.ceil((p.clientHeight-T)/k))-y;if(w<8||h<8)return;
+ const at=url('/api/tuned',{i:i.id,x,y,w,h,v:valueOf(i)});if(at===tried&&e._at)return;trying=true;tried=at;$('#wait').hidden=false;
+ const g=new Image();g.onload=()=>{trying=false;if($('#try')){const o=$('#try');o.src=g.src;o._at=[x,y,w,h];o.hidden=false;$('#wait').hidden=true;lay()}};g.onerror=()=>{trying=false;tried='';if($('#wait'))$('#wait').hidden=true;say('手ぶれ補正のプレビューを表示できませんでした')};g.src=at},130)}
+function shakeSec(i,n){
+ const h=handOf(i),one=n===1,pick=v=>{u.shake=v;u.tune=v==='hand';keep();draw();if(v==='hand'){$('#smooth').closest('section').scrollIntoView({block:'end'});aim(now())}};
+ const turn=()=>{$('#dir').style.transform=`rotate(${h.turn}deg)`;if(!u.tune){u.tune=true;stage()}else tryOut()};
+ const knob=(id,name,k,min,max,step,unit)=>el('label',{class:'line'},el('span',{class:'knob',text:name}),el('input',{type:'range',id,min,max,step,value:h[k],oninput:e=>{h[k]=+e.target.value;$('#'+id+'T').textContent=h[k]+unit;turn()}}),el('span',{class:'val',id:id+'T',text:h[k]+unit}));
+ const on=u.shake==='hand'&&one;
+ const q=sec('手ぶれ補正',group('k3',[['off','なし'],['auto','自動'],['hand','手動']],u.shake,pick),
+  u.shake==='hand'&&!one&&el('div',{class:'msg ask',text:'手動の補正は、1 件ずつ実行してください。複数選択中は補正しません。'}),
+  on&&el('div',{class:'line'},el('span',{class:'knob',text:'ぶれの向き'}),el('span',{id:'dial','aria-hidden':'true'},el('i',{id:'dir',css:{transform:`rotate(${h.turn}deg)`}}))),
+  on&&knob('turn','角度','turn',0,175,5,'°'),on&&knob('long','長さ','long',1,40,.5,' px'),on&&knob('smooth','滑らかさ','smooth',1,8,.5,''),
+  on&&group('k2',[[false,'写真'],[true,'イラスト']],h.drawn,v=>{h.drawn=v;u.tune=true;draw()}),
+  on&&!u.tune&&el('button',{type:'button',class:'btn',id:'tuneB',text:'プレビューに戻る',onclick:()=>{u.tune=true;draw();aim(now())}}));
+ q.classList.add('rest');return q}
+
 // ── 見せる所 ──
 const src=(i,w)=>u.tab==='camera'?url('/api/frame',{i:i.id,n:atOf(i),...(w?{w}:{})}):url('/api/pic',{i:i.id,...(w?{w}:{})});
 function shot(){                                                      // 今、見比べる 2 枚
- const i=now();if(!i)return null;const g=madeOf(i);let box=u.box[i.id];
+ const i=now();if(!i)return null;if(tuning())return{i,before:{src:src(i),name:'処理前'},after:{name:'手ぶれ補正のプレビュー',tune:true},w:i.w,h:i.h,part:null,tune:true};const g=madeOf(i);let box=u.box[i.id];
  const own=u.tab==='camera'?'処理前のフレーム':'処理前';if(!g||!g.list.length)return{i,before:{src:src(i),name:own},w:i.w,h:i.h,part:null};
  const plain=g.list.find(m=>label(m)==='処理前'),rank=['処理結果','視認性強調','合成のみ','不一致マップ','由来マップ'],opts=g.list.filter(m=>m!==plain).sort((a,b)=>rank.indexOf(label(a))-rank.indexOf(label(b)));
  const m=opts.find(m=>label(m)===u.kind)||(opts.find(m=>label(m)==='視認性強調'))||opts[0]||g.list[0];
@@ -211,18 +241,19 @@ function stage(force){
  const film=!none&&u.tab==='camera';$('#film').hidden=!film;document.body.classList.toggle('film',film);
  if(none){const t=TABS[u.tab];$('#eH').textContent=t.head;shown='';return}
  const drawing=u.draw,two=s.after&&u.view==='two'&&!drawing,only=s.after&&(u.view==='after'||s.wide&&u.view==='cut')&&!drawing,cut=s.after&&u.view==='cut'&&!s.wide&&!drawing;   // 広い絵は、写っている範囲が処理前と違うので、重ねて比べない
- const mark=JSON.stringify([s.before.src,s.after&&s.after.src,two,only,cut,drawing,s.part]);
+ const mark=JSON.stringify([s.before.src,s.after&&(s.after.src||'try'),two,only,cut,drawing,s.part]);
  if(force||mark!==shown){
   if(!shown.startsWith(JSON.stringify([s.before.src]).slice(0,-1))){u.zoom=1;u.x=u.y=0}
   shown=mark;const V=$('#view');V.replaceChildren();
   const img=(p,part)=>{const e=el('img',{src:p.src,alt:p.name,draggable:'false'});e._part=part;e.onload=()=>{e.classList.toggle('big',true);if(s.wide&&p===s.after){e._own=[e.naturalWidth,e.naturalHeight];lay()}if(s.free&&!s.sized){s.sized=1;s.w=e.naturalWidth;s.h=e.naturalHeight;lay()}};e.onerror=()=>say('画像を表示できませんでした：'+p.name);return e};
-  const done=()=>s.after.under?[Object.assign(img(s.after.under),{className:'grey'}),Object.assign(img(s.after),{className:'veil'})]:[img(s.after)];      // 由来マップは、処理結果に重ねて見せる
+  const done=()=>s.tune?[img(s.before),el('img',{id:'try',alt:'',hidden:true,draggable:'false'})]:s.after.under?[Object.assign(img(s.after.under),{className:'grey'}),Object.assign(img(s.after),{className:'veil'})]:[img(s.after)];      // 由来マップは、処理結果に重ねて見せる
   const pane=(...c)=>{const sh=el('div',{class:'sheet'},...c),p=el('div',{class:'pane'+(drawing?' draw':'')},sh);p._s=sh;hold(p);return p};
   const tag=(p,side)=>el('span',{class:'tag '+side,text:p.name});
   const whole=drawing?null:s.part,first=drawing?{src:src(s.i),name:'処理前'}:s.before;
   if(two){const a=pane(img(first,whole)),b=pane(...done());a.append(tag(first,'l'));b.append(tag(s.after,'r'));V.append(a,b)}
   else if(only){const b=pane(...done());b.append(tag(s.after,'r'));V.append(b)}
   else{const p=pane(img(first,whole));if(cut){const o=el('div',{class:'over'},...done());p._s.append(o);p._o=o;const c=el('div',{id:'cut',role:'slider',tabindex:'0','aria-label':'処理前と処理後の境界','aria-valuemin':0,'aria-valuemax':100});c.innerHTML='<i><svg width="22" height="14" viewBox="0 0 22 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 2 2 7l5 5M15 2l5 5-5 5"/></svg></i>';slide(c,p);p.append(c,tag(first,'l'),tag(s.after,'r'))}else p.append(tag(first,'l'));V.append(p)}
+  if(s.tune){tried='';V.firstChild.append(el('span',{id:'wait',class:'tag',text:'計算中…',hidden:true}))}
  }
  lay();bars(s);
 }
@@ -233,7 +264,7 @@ function lay(){
   const mx=Math.max(0,(W*k-w)/2),my=Math.max(0,(H*k-h)/2);u.x=Math.max(-mx,Math.min(mx,u.x));u.y=Math.max(-my,Math.min(my,u.y));
   const L=(w-W*k)/2+u.x,T=(h-H*k)/2+u.y;size=[k,L,T];
   Object.assign(p._s.style,{left:L+'px',top:T+'px',width:W*k+'px',height:H*k+'px'});
-  for(const g of p._s.querySelectorAll('img')){const q=g._part;const c=q?{left:-q[0]*k+'px',top:-q[1]*k+'px',width:s.i.w*k+'px',height:s.i.h*k+'px'}:{left:0,top:0,width:W*k+'px',height:H*k+'px'};Object.assign(g.style,c)}
+  for(const g of p._s.querySelectorAll('img')){if(g.id==='try'){const b=g._at;if(b)Object.assign(g.style,{left:b[0]*k+'px',top:b[1]*k+'px',width:b[2]*k+'px',height:b[3]*k+'px'});continue}const q=g._part;const c=q?{left:-q[0]*k+'px',top:-q[1]*k+'px',width:s.i.w*k+'px',height:s.i.h*k+'px'}:{left:0,top:0,width:W*k+'px',height:H*k+'px'};Object.assign(g.style,c)}
   p._s.classList.toggle('near',u.zoom>=4&&k>=6);
   if(p._o){const x=w*u.split/100,c=$('#cut');c.style.left=x+'px';c.setAttribute('aria-valuenow',Math.round(u.split));p._o.style.clipPath=`inset(0 0 0 ${Math.max(0,x-L)}px)`}
   p._s.querySelectorAll('.box,.mover').forEach(b=>b.remove());
@@ -241,7 +272,7 @@ function lay(){
   if(whole&&b)put(el('div',{class:'box'}),b);
   else if(whole&&u.tab==='camera')for(const m of (u.movers[s.i.id+':'+atOf(s.i)]||[]))put(el('button',{class:'mover',css:u.draw?{pointerEvents:'none'}:{},'aria-label':'この移動体を対象にする',onpointerdown:e=>e.stopPropagation(),onclick:()=>{u.box[s.i.id]=m;draw()}}),m);
  }
- $('#zoomT').textContent=`${told[0]} × ${told[1]} px`;
+ $('#zoomT').textContent=`${told[0]} × ${told[1]} px`;if(s.tune)tryOut();
 }
 function slide(c,p){
  const go=e=>{const r=p.getBoundingClientRect();u.split=Math.max(0,Math.min(100,100*(e.clientX-r.left)/r.width));lay()};
@@ -298,7 +329,7 @@ function side(){
    u.method==='kukkiri'&&el('label',{class:'line rest'},'輪郭の強さ',el('input',{type:'range',id:'power',min:0,max:100,step:10,value:u.strength,oninput:e=>{u.strength=+e.target.value;$('#powerT').textContent=u.strength+' %';keep()}}),el('span',{id:'powerT',text:u.strength+' %'})),
    u.method==='kukkiri'&&el('label',{class:'line rest'},el('input',{type:'checkbox',id:'bokeh',checked:u.bokeh,onchange:e=>set('bokeh',false)(e.target.checked)}),'背景のぼけを維持')));
   c.push(sec('出力サイズ',group('k3',[['1','等倍'],['2','2 倍'],['3','3 倍'],['4','4 倍'],['8','8 倍'],['4K','4K']],u.scale,set('scale')),el('span',{class:'dim',id:'outPx'}),u.scale!=='1'&&chosen().some(q=>q.grown)&&el('div',{class:'msg ask',id:'again',text:'この画像は拡大済みです。元の画像から拡大すると、よりきれいに仕上がります。'})));
-  c.push(sec('オプション',el('label',{class:'line rest'},el('input',{type:'checkbox',id:'unshake',checked:u.unshake,onchange:e=>set('unshake',false)(e.target.checked)}),'手ぶれを補正'),el('label',{class:'line rest'},el('input',{type:'checkbox',id:'fit',checked:u.fit,onchange:e=>set('fit',false)(e.target.checked)}),'元画像との相違を自動修正'),el('label',{class:'line'},el('input',{type:'checkbox',id:'map',checked:u.map,onchange:e=>set('map',false)(e.target.checked)}),'由来マップを出力')));
+  c.push(shakeSec(i,n),sec('オプション',el('label',{class:'line rest'},el('input',{type:'checkbox',id:'fit',checked:u.fit,onchange:e=>set('fit',false)(e.target.checked)}),'元画像との相違を自動修正'),el('label',{class:'line'},el('input',{type:'checkbox',id:'map',checked:u.map,onchange:e=>set('map',false)(e.target.checked)}),'由来マップを出力')));
   if(n===1&&u.box[i.id])c.push(sec('文字の修復（任意）',el('input',{type:'text',id:'text',placeholder:'正しい文字','aria-label':'正しい文字',value:u.text,oninput:e=>{u.text=e.target.value;textOnly()}})));
   const lend=mine().filter(q=>q.id!==i.id&&!chosen().includes(q));if(lend.length)c.push(Object.assign(sec('参照画像（任意）',el('select',{id:'lend','aria-label':'参照画像',onchange:e=>{u.clear=e.target.value?[e.target.value]:[]}},el('option',{value:'',text:'使用しない'}),...lend.slice(0,300).map(q=>el('option',{value:q.id,text:q.name,selected:u.clear[0]===q.id})))),{className:'rest'}));
  }else if(u.tab==='stack'){
@@ -327,10 +358,10 @@ function side(){
 const tidy=t=>t.replace(/^(folder|crop|letter|stack|sky|moon|camera): /,'');
 async function start(){
  const i=now(),c=chosen();if(!i)return;const q={tab:u.tab,items:c.map(x=>x.id)};
- if(u.tab==='finish')Object.assign(q,{method:u.method,scale:u.scale,strength:u.strength,bokeh:u.bokeh,map:u.map,fit:u.fit,unshake:u.unshake,box:c.length===1?u.box[c[0].id]||null:null,text:c.length===1&&u.box[c[0].id]?u.text:'',clear:u.clear.filter(x=>mine().some(m=>m.id===x)&&!q.items.includes(x))});
+ if(u.tab==='finish')Object.assign(q,{method:u.method,scale:u.scale,strength:u.strength,bokeh:u.bokeh,map:u.map,fit:u.fit,unshake:u.shake==='auto',shake:byHand()?valueOf(c[0]):'',box:c.length===1?u.box[c[0].id]||null:null,text:c.length===1&&u.box[c[0].id]?u.text:'',clear:u.clear.filter(x=>mine().some(m=>m.id===x)&&!q.items.includes(x))});
  else if(u.tab==='stack')Object.assign(q,{how:u.how,scale:u[{stack:'stackScale',sky:'skyScale',moon:'moonScale'}[u.how]],best:u.best,wide:u.area==='all',plain:u.plain,kind:u.kindF});
  else Object.assign(q,{at:atOf(i),box:u.box[i.id]||null,scale:u.camScale,reach:u.reach});
- u.draw=false;await api('/api/run',q);await look();
+ u.draw=false;u.tune=false;await api('/api/run',q);await look();
 }
 
 // ── 下の一覧 ──

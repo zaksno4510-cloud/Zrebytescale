@@ -1,9 +1,12 @@
 """Camera shake: how well the path is read and undone, and whether unshaken pictures are left alone.
 
   python bench/shake.py [--only sheet kao kanban ...] [--kinds l9 c8 no ...] [--seed 3]
+  python bench/shake.py --hand [--only kao kanban ...] [--seed 3]
 
 Self-made pictures are shaken in fine detail (8 times finer than the input), shrunk, and given noise or JPEG damage. Shown per picture:
-edge PSNR of the shaken picture, after --unshake, and after undoing the true path (the best that could be reached), then what was read."""
+edge PSNR of the shaken picture, after --unshake, and after undoing the true path (the best that could be reached), then what was read.
+
+--hand: short straight shakes (35 degrees) undone by --shake with the length and angle given: right, and missed by 20 % and 10 degrees."""
 import argparse
 import sys
 import time
@@ -75,13 +78,37 @@ def shaken(big: np.ndarray, kind: str, seed: int) -> tuple[np.ndarray, np.ndarra
     return a, path
 
 
+def short(big: np.ndarray, long: float, light: bool, seed: int) -> np.ndarray:
+    """A short straight shake at 35 degrees, in the numbers of the file (drawing) or in light (photo)"""
+    k = K.spread(np.linspace(-.5, .5, 200)[:, None] * long * U * np.float64([[np.cos(np.radians(35)), np.sin(np.radians(35))]]), .5 * U, int((long / 2 + 7) * U))
+    a = np.float32(big) / 255
+    a = np.float32(hard.shrink(255 * cv2.filter2D(a ** K.TONE if light else a, -1, k[::-1, ::-1], borderType=cv2.BORDER_REFLECT_101), U))
+    a = 255 * np.clip(a / 255, 0, 1) ** (1 / K.TONE) if light else a
+    return compare.u8(a + np.random.default_rng(seed).normal(0, 1, a.shape))
+
+
+def by_hand(name: str, seed: int) -> None:
+    big = drawn(name, seed)
+    t = compare.u8(hard.shrink(big, U))
+    for long in (3, 6):
+        for kind, end in (("drawing", ",絵"), ("photo", "")):
+            pic = short(big, long, not end, 1)
+            row = [compare.score(pic, t)[0]] + [compare.score(K.unshaken(pic, hand=f"{l},{a},{n}{end}")[0], t)[0] for l, a in ((long, 35), (1.2 * long, 45)) for n in (1, 2)]
+            print(f"{long} px {kind:8s}{name:8s}{row[0]:6.1f} → " + "  ".join(f"{what} {v:5.1f}" for what, v in zip(("right", "right, smoothing 2", "missed", "missed, smoothing 2"), row[1:])), flush=True)
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--only", nargs="+", default=["sheet", "kao", "kanban", "fuki", "telop", "iro", "sen", "moji", "ha", "nuno", "moyo"])
     p.add_argument("--kinds", nargs="+", default=list(KINDS), choices=list(KINDS))
     p.add_argument("--seed", type=int, default=3)
+    p.add_argument("--hand", action="store_true")
     a = p.parse_args()
     for name in a.only:
+        if a.hand:
+            if name != "sheet":
+                by_hand(name, a.seed)
+            continue
         big = drawn(name, a.seed)
         t = compare.u8(hard.shrink(big, U))
         for kind in a.kinds:
