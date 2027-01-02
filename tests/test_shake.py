@@ -36,6 +36,44 @@ def test_the_path_is_read_from_the_picture_alone_and_undone(name, kind):
     assert edge[1] > edge[0] + 5 and edge[1] > edge[2] - 2                          # 本当の道のりを知っている時に、近い
 
 
+@lru_cache
+def photo():
+    """(カメラが回りながら撮った写真, ぶれの無い写真, 本当の動き)"""
+    big = B.drawn("sheet", 3)[160 * 8:800 * 8, 160 * 8:800 * 8]
+    pic, move = B.turned(big, 3, roll=10)
+    return pic, compare.u8(hard.shrink(big, B.U)), K.Shake(move, K.TIP, 0, True, pic.shape[:2])
+
+
+def test_a_photo_shaken_differently_at_every_place_is_read_as_one_movement():
+    pic, true, real = photo()
+    got = K.read(pic)
+    assert got.light and abs(got.length - real.length) < .25 * real.length
+    places = [(x, y) for x in (128, 512) for y in (128, 512)]
+    a, b, c = (np.stack([K.spread(p, 1., 20) for p in s.at(places)]) for s in (got, real, K.replace(real, move=real.path)))
+    like, same = ((q * b).sum((1, 2)) / np.sqrt((q * q).sum((1, 2)) * (b * b).sum((1, 2))) for q in (a, c))
+    assert like.min() > .7 and like.mean() > same.mean() + .08                      # 隅ごとに違う広がりを、真ん中の道のりをどこにでも当てはめるより、よく言い当てる
+    assert compare.score(K.steady(pic, got), true)[0] > compare.score(pic, true)[0] + .2
+    q = got.dict()
+    assert q["least"] < q["length"] < q["most"] and f"（場所により {q['least']}〜{q['most']}）" in K.told(q)
+
+
+def test_a_known_movement_is_undone_place_by_place_at_any_size():
+    pic, true, real = photo()
+    before = compare.score(pic, true)[0]
+    assert compare.score(K.steady(pic, real), true)[0] > before + 3
+    wrong = K.replace(real, move=real.move * [1, 1, -1, -1, -1, -1])
+    assert compare.score(K.steady(pic, real), true)[0] > compare.score(K.steady(pic, wrong), true)[0] + 1.5                       # 場所による違いが効いている
+    big = np.repeat(np.repeat(pic, 2, 0), 2, 1)                                     # 読む大きさより大きい写真
+    half = K.cv2.resize(K.steady(big, K.replace(real.scaled(2), shape=big.shape[:2])), None, fx=.5, fy=.5, interpolation=K.cv2.INTER_AREA)
+    assert compare.score(half, true)[0] > before + 2.5
+
+
+def test_a_photo_that_is_only_blurred_is_not_called_shaken():
+    for lit in (False, True):
+        got = K._camera(np.float32(K.cv2.GaussianBlur(photo()[1], (0, 0), 2)), lit=lit)
+        assert got.length < 1 or not got.sure
+
+
 @pytest.mark.parametrize("name, kind", (("kao", "no"), ("kanban", "g12"), ("moyo", "no")))
 def test_a_picture_that_is_not_shaken_is_left_alone(name, kind):
     pic = scene(name, kind)[0]

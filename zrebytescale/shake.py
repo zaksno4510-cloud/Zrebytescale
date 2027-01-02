@@ -12,6 +12,7 @@
 絵の全体が同じだけ流れた時の物。動いている人や車だけが流れた絵・回ってぶれた絵は、直さない"""
 from __future__ import annotations
 
+import warnings
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from functools import lru_cache
@@ -21,18 +22,18 @@ from os import cpu_count
 import cv2
 import numpy as np
 import scipy.fft as FT
-from scipy.optimize import minimize
+from scipy.optimize import OptimizeWarning, minimize
 
 from .clear import QUIET, _size, gaps, rgb, ycc
 from .stack import noise_of
 
-HELP = ("カメラの手ぶれで、全体が一方向（や、曲がった道のり）に流れた絵を、拡大の前に戻す。ぶれの向きと長さは、絵から読む。ぶれていない絵・はっきり言えない絵・"
-        "動いた物だけが流れた絵は、そのまま。1 枚に 10 秒〜1 分ほど余分にかかる。戻した絵には、--map の地図は作れない")
+HELP = ("カメラの手ぶれで流れた絵や写真を、拡大の前に戻す。ぶれの向きと長さは、絵から読む（写真では、カメラの回りによる、場所ごとの違いも）。"
+        "ぶれていない絵・はっきり言えない絵・動いた物だけが流れた絵は、そのまま。1 枚に 10 秒〜1 分ほど余分にかかる。戻した絵には、--map の地図は作れない")
 
 CELL = 1024                              # px：大きい絵を、分けて戻す時の一辺
 SIDE, FEW, LEAST = 256, 160, 96          # px：ぶれを読む所の大きさ・出発点をしぼる時の大きさ・読める絵のいちばん小さい辺
 MANY = 12                                # 道のりの点と点の間を、いくつに分けて足すか
-POINTS, TIP = 6, .5            # 道のりの点の数。px：道のりの太さ（レンズと画素のぼけ）
+POINTS, TIP = 6, .5                      # 道のりの点の数。px：道のりの太さ（レンズと画素のぼけ）
 TIPS = .5, .8, 1.2, 1.7, 2.3             # px：ぶれのほかに、全体のぼけがある時の太さ
 LENGTHS = 3., 5., 7., 10., 14., 19., 25.                                   # px：直線の候補の長さ
 PAD = 20                                 # px：絵の外側に見込む幅
@@ -368,6 +369,13 @@ def read(pic: np.ndarray) -> Shake | None:
     f = np.float32(pic[..., :3])
     if min(f.shape[:2]) < LEAST or np.ptp(f) < 24:
         return None
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", OptimizeWarning)                           # 谷の底で、それ以上進めない時の知らせ
+        warnings.filterwarnings("ignore", "The line search algorithm")
+        return _read(f)
+
+
+def _read(f: np.ndarray) -> Shake | None:
     k = max(1., max(f.shape[:2]) / LONG)
     got = _camera(_small(f, k)) if min(f.shape[:2]) / k >= 2 * LEAST else None
     if got and got.length < 1:                                                     # どの場所も、動いていない
@@ -723,4 +731,5 @@ def told(shake: dict | None, maps: bool = False) -> str:
     """人への言葉。maps：由来の地図を頼まれている"""
     if not shake:
         return "手ぶれは見つかりませんでした"
-    return f"手ぶれを戻した：長さ {shake['length']} px・向き {shake['angle']}°" + ("。ぶれたままの元の絵とは比べられないので、由来の地図は作りません" if maps else "")
+    wide = f"（場所により {shake['least']}〜{shake['most']}）" if "least" in shake else ""
+    return f"手ぶれを戻した：長さ {shake['length']} px{wide}・向き {shake['angle']}°" + ("。ぶれたままの元の絵とは比べられないので、由来の地図は作りません" if maps else "")

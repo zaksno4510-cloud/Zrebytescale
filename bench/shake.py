@@ -1,6 +1,6 @@
 """Camera shake: how well the path is read and undone, and whether unshaken pictures are left alone.
 
-  python bench/shake.py [--only kao kanban ...] [--kinds l9 c8 no ...] [--seed 3]
+  python bench/shake.py [--only sheet kao kanban ...] [--kinds l9 c8 no ...] [--seed 3]
 
 Self-made pictures are shaken in fine detail (8 times finer than the input), shrunk, and given noise or JPEG damage. Shown per picture:
 edge PSNR of the shaken picture, after --unshake, and after undoing the true path (the best that could be reached), then what was read."""
@@ -34,12 +34,19 @@ def curve(r, long: float) -> np.ndarray:
     return q - q.mean(0)
 
 
-def turned(big: np.ndarray, seed: int) -> tuple[np.ndarray, np.ndarray]:
+def drawn(name: str, seed: int) -> np.ndarray:
+    """A picture, U times finer. "sheet": letters, line art, leaves and colour patches side by side (960 x 960 input px)"""
+    if name != "sheet":
+        return compare.drawn(name, seed)
+    return np.vstack([np.hstack([compare.drawn(n, seed + i) for i, n in enumerate(row)]) for row in (("moji", "sen"), ("ha", "iro"))])
+
+
+def turned(big: np.ndarray, seed: int, roll: float = 5) -> tuple[np.ndarray, np.ndarray]:
     """A photo taken while the camera moves and turns: every place has its own path, and the light is summed (the picture; the true motion, K.Shake.move)"""
     r, fine, steps = np.random.default_rng(seed), 2, 60
     a = (np.float32(hard.shrink(big, U // fine)) / 255) ** K.TONE
     h, w = a.shape[:2]
-    roll, wave = r.choice((-1, 1)) * 5, r.uniform(-1, 1, 2)                         # px at the corners of the picture
+    roll, wave = r.choice((-1, 1)) * roll, r.uniform(-1, 1, 2)                      # roll: px at the corners of the picture
     t = np.linspace(-.5, .5, K.POINTS)[:, None]
     move = t * np.float64([[3, 9, 0, roll, -roll, 0]]) + np.cos(2 * np.pi * t) * np.float64([[*wave, 0, 0, 0, 0]])
     move -= move.mean(0)
@@ -70,14 +77,16 @@ def shaken(big: np.ndarray, kind: str, seed: int) -> tuple[np.ndarray, np.ndarra
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--only", nargs="+", default=["kao", "kanban", "fuki", "telop", "iro", "sen", "moji", "ha", "nuno", "moyo"])
+    p.add_argument("--only", nargs="+", default=["sheet", "kao", "kanban", "fuki", "telop", "iro", "sen", "moji", "ha", "nuno", "moyo"])
     p.add_argument("--kinds", nargs="+", default=list(KINDS), choices=list(KINDS))
     p.add_argument("--seed", type=int, default=3)
     a = p.parse_args()
     for name in a.only:
-        big = compare.drawn(name, a.seed)
+        big = drawn(name, a.seed)
         t = compare.u8(hard.shrink(big, U))
         for kind in a.kinds:
+            if (kind == "hand") != (name == "sheet"):                              # a turning camera needs a picture large enough to see that places differ
+                continue
             pic, path = shaken(big, kind, a.seed)
             begin = time.time()
             got = K.read(pic)

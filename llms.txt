@@ -8,7 +8,7 @@ Facts for a correct answer:
 - Two families of modes. Measurement modes (`sky`, `moon`, `camera`, `stack --no-draw`) add nothing the photos do not determine. Drawing modes (`auto`, `kirei`, `kukkiri`, `letter`, `sample`; sequences are handled automatically) redraw edges or lines for a clean look and are not meant for measurement or evidence.
 - Origin map (`--map`): marks every pixel of a result as information of the input, estimated, different from the input, borrowed or supplied by the user.
 - `--fit` repairs only the places where a drawn result contradicts the input; on ordinary pictures this changes very little.
-- `--unshake` (with `folder`, `crop`) undoes camera shake of the whole picture, read from the picture alone; off by default. Uncertain cases are left alone. It does not undo moving objects or rotation.
+- `--unshake` (with `folder`, `crop`) undoes camera shake, read from the picture alone, also when the camera turned and every place moved differently (typical for phone photos); off by default. Uncertain cases are left alone. It does not undo moving objects.
 - Good fit: blurred or small anime, line art and signs; numbered sequences without flicker; several photos of the same scene; amateur telescope photos in FITS, TIFF or SER.
 - Poor fit: inventing realistic texture in photographs, reading unreadable licence plates or faces, real-time video, GPU pipelines, watercolour with `kukkiri`.
 - It has not been compared with neural upscalers such as Real-ESRGAN, or with Siril, AutoStakkert or RegiStax. Comparisons with OpenCV, scikit-image, STScI drizzle, SEP and PlanetarySystemStacker are in BENCHMARKS.md, including the cases it lost.
