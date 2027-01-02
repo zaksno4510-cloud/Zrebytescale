@@ -116,6 +116,7 @@ Nothing but the picture is given: direction, length and curve of the shake are r
   | photo, 6 px | 16.1 | **18.1** | 17.5 |
 
   With smoothing 1 the right values gain another 1.6 to 2.7 dB, but errors cost more: at 6 px, 7 of 10 drawings became worse than the shaken picture when missed (with smoothing 2: 1 of 10).
+- Real phone photos gain less than these self-made ones: in 2 short-shake photos of a screen [private pictures], set by hand, edges became a little clearer and the screen's stripes weaker, but no letters became readable that were not readable before. A real shake is rarely a perfectly straight line, and the camera's own sharpening and noise removal have already changed the picture.
 - **Small letters usually stay unreadable**, even when the smear is gone: their strokes had already run into each other.
 - Tried on 7 shaken photos of a screen, taken with a phone [private pictures]: in 1 some of the lines became readable, with ghosts and ripples around them, 2 became clearer without becoming readable, 4 were left alone (short shake, or a turn around a sharp centre).
 
