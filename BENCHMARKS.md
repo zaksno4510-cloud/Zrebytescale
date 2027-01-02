@@ -84,13 +84,30 @@ What this shows:
 
 Zrebytescale reads every blur as a bell curve (Gaussian), the same in all directions. This test uses other shapes: an out-of-focus disc (radius 1.5 input px) and camera shake along a line (4 input px). 9 pictures, `python bench/compare.py blurs`. Edge PSNR, average of all 9; Richardson-Lucy is told the exact shape.
 
-| Blur | bicubic | unsharp mask* | Richardson-Lucy* | auto | kirei | kukkiri |
-|---|---|---|---|---|---|---|
-| out of focus | 16.5 | 17.7 | **18.4** | 16.5 | 17.9 | 18.0 |
-| camera shake | 16.0 | 16.2 | **18.3** | 16.0 | 15.8 | 15.9 |
+| Blur | bicubic | unsharp mask* | Richardson-Lucy* | auto | kirei | kukkiri | kirei `--unshake` |
+|---|---|---|---|---|---|---|---|
+| out of focus | 16.5 | 17.7 | **18.4** | 16.5 | 17.9 | 18.0 | 17.9 |
+| camera shake | 16.0 | 16.2 | **18.3** | 16.0 | 15.8 | 15.9 | 16.1 |
 
 - Out of focus: `kirei` gains 1.5 dB over plain enlargement and is 0.5 dB behind Richardson-Lucy, which knows the true blur.
-- **Camera shake: Zrebytescale does not repair it.** `kirei` is on average 0.1 dB *worse* than plain enlargement. If you know the direction and length of the shake, a deconvolution tool is the better choice.
+- **A shake as short as this one (4 px) is not repaired.** `--unshake` (0.17.0) recognised it in 1 of the 9 pictures and left the other 8 alone; without it, `kirei` is on average 0.1 dB *worse* than plain enlargement. If you know the direction and length of a short shake, a deconvolution tool is the better choice. Longer shake is the next table.
+
+### Camera shake (`--unshake`)
+
+Nothing but the picture is given: direction, length and curve of the shake are read from it. Edge PSNR at the same size, without enlargement. "Path known" is the same repair told the true movement: what perfect reading would give. Noise sigma 1; the pictures were not used while the method was made, except one of the five phone photos. `python bench/shake.py --seed 104`, and for the last row `--only sheet --kinds hand`, seeds 1 to 5.
+
+| Shake | pictures | shaken | `--unshake` | path known | repaired |
+|---|---|---|---|---|---|
+| straight, 9 px | 10 | 16.3 | **21.2** | 23.0 | 8 |
+| curved, 8 px | 10 | 17.4 | **21.8** | 25.8 | 5 |
+| straight, 16 px | 10 | 14.9 | **19.1** | 20.3 | 8 |
+| phone turning during the photo, about 10 px, JPEG | 5 | 14.7 | **16.5** | 19.2 | 3 |
+| not shaken, sharp | 10 | 27.5 | 27.5 | | 0 |
+| not shaken, blurred 2 px, JPEG | 10 | 15.9 | 15.9 | | 0 |
+
+- "Repaired" counts the pictures in which the shake was recognised with certainty. The others are returned as they were. None of the 55 pictures became worse, and no unshaken picture was mistaken for a shaken one. One sharp picture of cloth was mistaken at first; the check that now prevents this was added because of it, so that row is not an independent test. Apart from this table, 12 more sharp pictures of cloth and patterns were all left alone.
+- **Small letters usually stay unreadable**, even when the smear is gone: their strokes had already run into each other.
+- Tried on 7 shaken photos of a screen, taken with a phone [private pictures]: in 1 some of the lines became readable, with ghosts and ripples around them, 2 became clearer without becoming readable, 4 were left alone (short shake, or a turn around a sharp centre).
 
 ### Eight hand-held photos into one, 2x
 
@@ -324,6 +341,7 @@ The blur estimate was tuned on 34 synthetic videos that include these seven. On 
 | Full HD → 4K, `auto` | 40 s | 2.2 GB |
 | Full HD → 4K, `kirei` | 46 s | 1.5 GB |
 | Full HD → 4K, `kukkiri` | 134 s | 1.8 GB |
+| Phone photo of 2000×1500, same size, `kirei` without / with `--unshake` (0.17.0) | 52 s / 141 s | |
 | Next frame of a sequence, only the mouth moves, Full HD → 4K | 1–2 s | 2.5 GB |
 | `sky`, 8 photos of 2048×1536, 2x | 53 s | 2.5 GB |
 | `sky --wide`, 80 colour photos of 1080×1920 | 5–8 min | |
