@@ -26,9 +26,10 @@ There is no generative AI and no learned model. The drawing modes still change t
 
 - It shows where the information comes from, not how good the picture looks. A blurred input enlarged with `auto` stays blurred and is still almost entirely "information of the input".
 - "Estimated" means that the input alone cannot confirm it. It does not say whether the estimate is right.
-- Faint changes can be missed: in tests, an added mark 30 levels (of 255) off was found in 93 to 100 % of its area on uncompressed pictures, but in only 62 to 93 % on JPEG pictures.
+- Faint changes can be missed: in tests, an added mark 30 levels (of 255) off was found in 77 to 100 % of its area on uncompressed pictures, and in 64 to 93 % on JPEG pictures.
 - It cannot tell whether the measured blur strength was right.
-- It is not available for `stack`, `sky`, `moon` and `camera`, which collect detail from many frames.
+- `--fit` repairs only what contradicts the input. Letters or shapes that are wrong but would blur into the same input stay as they are, and on ordinary pictures the result looks almost the same as without it. In numbered sequences it covers only newly drawn parts, not parts carried over from earlier frames.
+- Neither is available for `stack`, `sky`, `moon` and `camera`, which collect detail from many frames.
 
 ## By mode
 

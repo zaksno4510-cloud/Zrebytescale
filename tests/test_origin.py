@@ -26,14 +26,14 @@ def scene(kind="blur"):
     """(元の絵, その 2 倍の細かさの答え)"""
     big = np.asarray(anime.paint("kao", 1, N)[0])[..., :3]
     u, r = big.shape[0] // N, np.random.default_rng(3)
-    a = cv2.GaussianBlur(np.float32(big), (0, 0), {"blur": 1.1, "jpeg": .6, "clean": .01}[kind] * u)
+    a = cv2.GaussianBlur(np.float32(big), (0, 0), {"blur": 1.1, "deep": 1.8, "jpeg": .6, "clean": .01}[kind] * u)
     a = np.uint8(np.clip(np.rint(cv2.resize(a, (N, N), interpolation=cv2.INTER_AREA) + r.normal(0, 1, (N, N, 3))), 0, 255))
     if kind == "jpeg":
         a = cv2.imdecode(cv2.imencode(".jpg", a[..., ::-1], [cv2.IMWRITE_JPEG_QUALITY, 80])[1], 1)[..., ::-1].copy()
     return a, cv2.resize(big, (2 * N, 2 * N), interpolation=cv2.INTER_AREA)
 
 
-@pytest.mark.parametrize("kind", ("clean", "blur", "jpeg"))
+@pytest.mark.parametrize("kind", ("clean", "blur", "deep", "jpeg"))
 def test_the_answer_is_not_called_different_and_what_is_painted_on_it_is(kind):
     pic, true = scene(kind)
     assert O.trace(pic, true).shares()["元の絵と違う"] < .01
@@ -132,6 +132,10 @@ def test_the_folder_keeps_and_renews_it(put, tmp_path):
     made = at.stat().st_mtime_ns
     run(maps=True)
     assert at.stat().st_mtime_ns == made
+    rec = json.loads((out / E.RECORD).read_text(encoding="utf-8"))
+    rec["pictures"]["甲.png"].pop("edition")                                               # 前の版が書いた地図は、作り直す
+    (out / E.RECORD).write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
+    assert all(r["kept"] for r in run(maps=True)["rows"]) and at.stat().st_mtime_ns != made
     put("絵/甲.png", a[::-1].copy())
     got = run()
     assert not at.exists() and (out / "由来" / "乙.png").exists()                           # 作り直した絵の、古い地図は残さない
@@ -148,3 +152,72 @@ def test_borrowed_places_are_told_apart():
     got = O.trace(a, big, clear=[b]).shares()
     assert told["borrowed"] > .1 and abs(got["借りた"] - told["borrowed"]) < .15 and got["元の絵と違う"] < .05
     assert O.trace(a, big).shares()["借りた"] == 0
+
+
+def test_a_piece_is_compared_with_what_lies_around_it():
+    """切り抜きの端のそばには、外の物もぼけて混ざっている"""
+    pic, true = scene("deep")
+    for x, y, w, h in ((30, 40, 70, 80), (0, 20, 60, 60), (80, 90, 64, 54)):
+        assert O.trace(pic, true[2 * y:2 * (y + h), 2 * x:2 * (x + w)], box=(x, y, w, h)).shares()["元の絵と違う"] < .02
+
+
+@pytest.mark.parametrize("k", (1, 1.5, 2, 5))
+def test_what_was_wrongly_painted_is_undone_and_the_rest_stays(k):
+    pic, true = scene()
+    size = (int(N * k),) * 2
+    good = cv2.resize(true, size, interpolation=cv2.INTER_AREA if k <= 2 else cv2.INTER_CUBIC)
+    bad = good.copy()
+    cv2.line(bad, tuple(int(q * k) for q in (50, 45)), tuple(int(q * k) for q in (70, 52)), (40, 30, 40), max(int(k), 1), cv2.LINE_AA)
+    cv2.circle(bad, tuple(int(q * k) for q in (75, 100)), int(6 * k), (90, 120, 250), -1, cv2.LINE_AA)
+    on = np.abs(np.int32(bad) - good).max(2) > 40
+    for a, b in ((bad, good), (np.dstack([bad, np.full(size, 255, np.uint8)]), good)):
+        got, share = O.mend(pic, a)
+        far = np.abs(np.float32(got[..., :3]) - b).max(2)
+        ring = (cv2.dilate(np.uint8(on), np.ones((61, 61))) > 0) & ~on
+        assert far[ring].mean() < 6                                                        # まわりに、にじみも、縁の跡も出さない
+        assert far[on].mean() < .2 * np.abs(np.float32(bad) - b).max(2)[on].mean() and 0 < share < .2
+        assert got.shape == a.shape and (far[cv2.dilate(np.uint8(on), np.ones((61, 61))) == 0] < 2).mean() > .97
+    assert (bad == cv2.resize(bad, size)).all() and O.trace(pic, got).shares()["元の絵と違う"] < .02
+
+
+def test_a_good_picture_is_returned_as_it_is():
+    pic, true = scene()
+    plain = cv2.resize(pic, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+    got, share = O.mend(pic, plain)
+    assert got is plain and share == 0
+
+
+@pytest.mark.slow
+def test_the_folder_and_the_crop_mend_when_asked(put, tmp_path, capsys):
+    """指定した時だけ直し、2 度目は作り直さない"""
+    a = scene("deep")[0]
+    for n in range(3):
+        put(f"絵/a_{n}.png", np.roll(a, n, 1))
+    put("一枚/b.png", a)
+    far = {}
+    for fit in (False, True):
+        for name in ("絵", "一枚"):
+            got = E.run([tmp_path / name], tmp_path / f"{name}{fit}", method="kirei", say=lambda *_: None, fit=fit, maps=True)
+            far[name, fit] = [r["origin"]["元の絵と違う"] for r in got["rows"]]
+            assert all(("fitted" in r) == fit for r in got["rows"])
+            assert all(r["kept"] for r in E.run([tmp_path / name], tmp_path / f"{name}{fit}", method="kirei", say=lambda *_: None, fit=fit)["rows"])
+    assert far["一枚", True][0] <= far["一枚", False][0] and far["一枚", True][0] < .001
+    assert all(q < p + .005 for p, q in zip(far["絵", False], far["絵", True]))              # 連番では、前のコマから引き継いだ所は、そのまま
+    args = ["crop", str(tmp_path / "一枚" / "b.png"), "--box", "30,20,80,60", "--scale", "2", "--method", "kirei"]
+    assert main([*args, "-o", str(tmp_path / "c.png"), "--fit"]) == 0 and "元の絵に合わせて直した所" in capsys.readouterr().out
+
+
+def test_see_through_edges_and_few_colours_are_left_alone():
+    pic = np.zeros((90, 90, 4), np.uint8)
+    cv2.circle(pic, (45, 45), 30, (200, 120, 90, 255), -1)
+    big, told = E.one(pic, 2, "kirei", fit=True)
+    assert told["way"] == "色数のまま" and "fitted" not in told and np.array_equal(big, E.one(pic, 2, "kirei")[0])
+    soft = cv2.GaussianBlur(np.float32(pic), (0, 0), 1.2)
+    soft = np.dstack([np.full((90, 90, 3), (200, 120, 90)), soft[..., 3]]).astype(np.uint8)
+    big = cv2.resize(soft, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+    bad = big.copy()
+    bad[84:96, 84:96, :3] = 20                                                            # まん中と、透けたふち
+    bad[28:34, 84:96, :3] = 20
+    got = O.mend(soft, bad)[0]
+    assert np.array_equal(got[..., 3], bad[..., 3]) and np.abs(np.int32(got[86:94, 86:94, :3]) - big[86:94, 86:94, :3]).mean() < 40
+    assert np.array_equal(got[28:34, 84:96], bad[28:34, 84:96])

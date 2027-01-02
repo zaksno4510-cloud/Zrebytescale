@@ -56,7 +56,7 @@ MOST = 8.0
 NEEDS = 2400           # bytes a px of the original, at twice its size (split: 10.3 GB for five of 772×1205)
 NUMBER = re.compile(r"(.*?)(\d+)(\D*)$")      # 名前の、いちばん後ろの番号
 AFTER = 24             # コマ：連番の途中だけを作り直す時に、続きを見るために余分に読む数
-KEPT = {"name", "sha", "settings", "from", "size", "db", "deep", "made", "seconds", "same_as", "same_file", "kept", "cut", "drawn", "frames", "beside", "after", "origin"}      # 記録のうち、その絵だけの事
+KEPT = {"name", "sha", "settings", "from", "size", "db", "deep", "made", "seconds", "same_as", "same_file", "kept", "cut", "drawn", "frames", "beside", "after", "origin", "edition"}      # 記録のうち、その絵だけの事
 
 
 class FolderError(ValueError):
@@ -172,8 +172,8 @@ def _redrawn(pics: list, method: str, strength: float, bokeh: str):
 
 
 def decide(pics: list[np.ndarray], k: float, method: str = "auto", style: str = "cel", denoise: float | None = None, flat: str = "自動", unblur: bool = False,
-           thick: float = 0.0, ink: float = 1.0, repair: str = "自動", strength: float = 100., bokeh: str = "直す") -> Way:
-    """同じカットの何コマか pics（RGBA）から、直し方をひとつ決める"""
+           thick: float = 0.0, ink: float = 1.0, repair: str = "自動", strength: float = 100., bokeh: str = "直す", fit: bool = False) -> Way:
+    """同じカットの何コマか pics（RGBA）から、直し方をひとつ決める（fit：描いた後に直すかどうかなので、ここでは使わない）"""
     if flat != "しない" and all((PF.hard(p) if flat == "自動" else colours_of(p)) is not None for p in pics):
         return Way(few=True)
     if method in REDRAWN:
@@ -187,10 +187,11 @@ def decide(pics: list[np.ndarray], k: float, method: str = "auto", style: str = 
 
 def one(rgba: np.ndarray, k: float, method: str = "auto", style: str = "cel", denoise: float | None = None, fill: bool = False,
         flat: str = "自動", unblur: bool = False, thick: float = 0.0, ink: float = 1.0, repair: str = "自動", way: Way | None = None,
-        strength: float = 100., bokeh: str = "直す", clear=None) -> tuple[np.ndarray, dict]:
+        strength: float = 100., bokeh: str = "直す", clear=None, fit: bool = False) -> tuple[np.ndarray, dict]:
     """(the picture k times as large, what was done). k = 1: mended at its own size. way：もう決めてある直し方（連番）。
     strength・bokeh：kukkiri の、線を引き直す強さ（0〜100）と、最初からぼけている背景を直すか残すか。
-    clear：同じ物を描いた、はっきりした絵の並び（ファイルの名前か RGBA）。消えた細部を、そこから借りる（borrow）。もう重ねてあれば、borrow.Found"""
+    clear：同じ物を描いた、はっきりした絵の並び（ファイルの名前か RGBA）。消えた細部を、そこから借りる（borrow）。もう重ねてあれば、borrow.Found
+    fit：元の絵と違ってしまった所を、元の絵に合わせて直す（origin.mend）"""
     from .. import rim
     from . import hardup as HU
     if not 1 <= k <= MOST:
@@ -211,14 +212,17 @@ def one(rgba: np.ndarray, k: float, method: str = "auto", style: str = "cel", de
         if fill:                                          # the fill's own colour is one of the picture's
             pic = snap(pic, colours)
         return (rim.finish(HU.enlarge(pic, size, colours), pic, hard=True) if k > 1 else pic), {**told, "way": "色数のまま", "colours": len(colours)}
-    found = None
+    found, whole = None, pic if pic.dtype == np.uint8 else np.uint8(np.rint(pic))             # whole：直す前の絵
     if clear:
         from .. import borrow
         found = clear if isinstance(clear, borrow.Found) else borrow.find(rgba, clear)
         told["borrowed"] = round(found.share, 3)
 
     def lent(out):
-        """借りられた所に、はっきりした絵を貼る。粗ければ、同じ方法で、先に大きくする"""
+        """仕上げ：元の絵と違ってしまった所を直し（fit）、借りられた所に、はっきりした絵を貼る。粗ければ、同じ方法で、先に大きくする"""
+        if fit:
+            out, touched = origin.mend(whole, out)
+            told["fitted"] = round(touched, 4)
         return borrow.lend(out, found, lambda a, n: one(a, n, method, style, strength=strength, bokeh=bokeh)[0]) if found else out
     if method in REDRAWN:                                 # アニメ絵を、描き上げたようにきれいに・くっきりと。傷みは自分で読んで直す
         if denoise or unblur or thick or ink != 1:
@@ -459,7 +463,7 @@ def run(*args, **kwargs) -> dict:
 
 def _run(items, out, scale: float | None = 2.0, height: int | None = None, method: str = "auto", style: str = "cel", denoise: float | None = None,
         fill: bool = False, flat: str = "自動", kind: str | None = None, again: bool = False, unblur: bool = False, thick: float = 0.0, ink: float = 1.0, repair: str = "自動", jobs: int | None = 1, cache: str = "", say=print, tell=None, single: bool = False,
-         strength: float = 100., bokeh: str = "直す", clear=None, maps: bool = False) -> dict:
+         strength: float = 100., bokeh: str = "直す", clear=None, maps: bool = False, fit: bool = False) -> dict:
     out = Path(out)
     todo = pictures(items)
     clear = [str(f) for f, _ in pictures(clear)] if clear else None              # 同じ物を描いた、はっきりした絵：細部を借りる
@@ -482,11 +486,11 @@ def _run(items, out, scale: float | None = 2.0, height: int | None = None, metho
     except (OSError, ValueError, KeyError):
         before, broken = {}, {}
     settings = dict(version=VERSION, scale=None if height else scale, height=height, method=method, style=style, denoise=denoise, fill=fill, flat=flat, unblur=unblur,
-                    thick=thick, ink=ink, repair=repair, single=single, strength=strength, bokeh=bokeh, **({"clear": sorted(map(_sha, clear))} if clear else {}))
+                    thick=thick, ink=ink, repair=repair, single=single, strength=strength, bokeh=bokeh, **({"clear": sorted(map(_sha, clear))} if clear else {}), **({"fit": True} if fit else {}))
     record = {"settings": settings, "pictures": dict(before), "broken": {}}      # broken：読めなかった絵と、その中身の印。連番の中では、無い物として扱う
     rows, failed, taken, first, twins, jobs_of, follow, gone, ready, where, shas = {}, [], {}, {}, [], [], {}, set(), {}, {}, {}
     start, total = time.monotonic(), len(todo)
-    how = dict(method=method, style=style, denoise=denoise, fill=fill, flat=flat, unblur=unblur, thick=thick, ink=ink, repair=repair, strength=strength, bokeh=bokeh, clear=clear)
+    how = dict(method=method, style=style, denoise=denoise, fill=fill, flat=flat, unblur=unblur, thick=thick, ink=ink, repair=repair, strength=strength, bokeh=bokeh, clear=clear, fit=fit)
 
     def bad(name, src, error):
         if name in gone:
@@ -516,7 +520,7 @@ def _run(items, out, scale: float | None = 2.0, height: int | None = None, metho
                   "kept": bool(more), **({"same_as": row["same_as"]} if "same_as" in row else {})})
         if not more:
             _write_record(out, record)
-            say(f"  {len(rows) + len(failed)}/{total} {name}　{row['size'][0]}×{row['size'][1]}　{row['seconds']} 秒" + (f"　借りた所 {row['borrowed']:.0%}" if "borrowed" in row else ""))
+            say(f"  {len(rows) + len(failed)}/{total} {name}　{row['size'][0]}×{row['size'][1]}　{row['seconds']} 秒" + (f"　借りた所 {row['borrowed']:.0%}" if "borrowed" in row else "") + (f"　合わせて直した所 {row['fitted']:.1%}" if "fitted" in row else ""))
 
     for src, place in todo:
         place = place.with_suffix("." + kind) if kind else place
@@ -584,10 +588,10 @@ def _run(items, out, scale: float | None = 2.0, height: int | None = None, metho
             good(name, ready[name], kept=True)
             continue
         PF.copy(out / like, dst)
-        good(name, {**{n: v for n, v in record["pictures"][like].items() if n not in ("beside", "after", "origin")}, "same_as": like, "seconds": 0.0})
+        good(name, {**{n: v for n, v in record["pictures"][like].items() if n not in ("beside", "after", "origin", "edition")}, "same_as": like, "seconds": 0.0})
     for src, name in zip((f for f, _ in todo), (p.as_posix() for p in names)) if maps else ():
         row, at = record["pictures"].get(name), _map(out, name)
-        if name not in rows or not row or (row.get("origin") and at.is_file()):
+        if name not in rows or not row or (row.get("edition") == origin.EDITION and at.is_file()):
             continue
         try:
             rgba = PF.read(src)[0]
@@ -597,6 +601,7 @@ def _run(items, out, scale: float | None = 2.0, height: int | None = None, metho
             say(f"  {name}　由来の地図は書けませんでした：{error}")
             continue
         row["origin"] = rows[name]["origin"] = o.shares()
+        row["edition"] = origin.EDITION
         _write_record(out, record)
         say(f"  {name}　由来：{origin.told(row['origin'])}")
     failed.sort(key=lambda f: f["name"])
@@ -624,7 +629,7 @@ def run_cli(args) -> int:
     try:
         got = run(args.items, args.out, 1.0 if args.same_size else args.scale, args.height if not args.same_size else None, args.method, args.style,
                   args.denoise, args.fill, args.flat, None if args.type == "元のまま" else args.type, args.again, args.unblur, args.thick, args.ink, args.repair, args.jobs, single=args.single,
-                  strength=args.strength, bokeh=args.bokeh, clear=args.clear, maps=args.map, **lines)
+                  strength=args.strength, bokeh=args.bokeh, clear=args.clear, maps=args.map, fit=args.fit, **lines)
     except (FolderError, PF.PicFileError) as error:
         if args.json:
             tell({"event": "end", "code": 2, "why": str(error)})
@@ -663,6 +668,7 @@ def arguments(p) -> None:
     p.add_argument("--method", choices=METHODS, default="auto", help="auto（既定）：元に忠実に。線の描き直しをどれだけ混ぜるかを、絵ごとに決める。kirei：アニメ絵のぼけ・にじんだ色・小さな字を直し、線を細く濃く入れて、描き上げたようにきれいにする。kukkiri：kirei に加えて、線を 1 本ずつ引き直し、最初からぼけている背景も直して、くっきりさせる（時間は kirei の 2〜3 倍）。split：線と色を分けて描き直す。mend：ぼけた線を引き直し、にじんだ面を塗り直す。layers：速い。drawn：部位の中だけで色を補う")
     p.add_argument("--strength", type=float, default=100., help="--method kukkiri の、線を引き直す強さ（0〜100、既定 100。0 は kirei の線のまま）")
     p.add_argument("--bokeh", choices=BOKEH, default="直す", help="--method kukkiri の、最初からぼけている背景の扱い。直す（既定）か、残す（わざとぼかした絵に）")
+    p.add_argument("--fit", action="store_true", help=origin.MENDS)
     p.add_argument("--map", action="store_true", help=origin.HELP + "（出力の中の「由来」フォルダに）")
     p.add_argument("--from", dest="clear", type=Path, nargs="+", metavar="はっきりした絵", help=FROM)
     p.add_argument("--style", choices=["cel", "paint"], default="cel", help="cel（既定。平らな色）か paint（塗りの絵）")

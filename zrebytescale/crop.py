@@ -74,7 +74,7 @@ def _closer(big: np.ndarray, at: tuple[int, int, int, int], k: float, few: bool)
     return big if big.shape[1::-1] == size else cv2.resize(big, size, interpolation=how)
 
 
-def crop(rgba: np.ndarray, box: tuple[int, int, int, int], k: float, repair: str = "自動", method: str = "auto", strength: float = 100., bokeh: str = "直す", clear=None) -> tuple[np.ndarray, dict]:
+def crop(rgba: np.ndarray, box: tuple[int, int, int, int], k: float, repair: str = "自動", method: str = "auto", strength: float = 100., bokeh: str = "直す", clear=None, fit: bool = False) -> tuple[np.ndarray, dict]:
     """(box を k 倍にした RGBA, 決めたこと)。method：auto（元に忠実に）か kirei（描き上げたようにきれいに）か kukkiri（さらに、線を引き直して、くっきりと）。
     strength・bokeh：kukkiri の、線を引き直す強さ（0〜100）と、最初からぼけている背景を直すか残すか。clear：細部を借りる、はっきりした絵の並び（borrow）"""
     from .auto import enlarge
@@ -92,7 +92,7 @@ def crop(rgba: np.ndarray, box: tuple[int, int, int, int], k: float, repair: str
     H, W = rgba.shape[:2]
     if k > DRAWN:
         far = (max(x - MARGIN, 0), max(y - MARGIN, 0), min(x + w + MARGIN, W), min(y + h + MARGIN, H))
-        big, told = crop(rgba, (far[0], far[1], far[2] - far[0], far[3] - far[1]), DRAWN, repair, method, strength, bokeh, clear)
+        big, told = crop(rgba, (far[0], far[1], far[2] - far[0], far[3] - far[1]), DRAWN, repair, method, strength, bokeh, clear, fit)
         few = PF.hard(rgba[far[1]:far[3], far[0]:far[2]]) is not None
         return _closer(big, (x - far[0], y - far[1], w, h), k, few), told
     (l, r), (t, b) = _window(x, w, W, AROUND), _window(y, h, H, AROUND)
@@ -122,6 +122,9 @@ def crop(rgba: np.ndarray, box: tuple[int, int, int, int], k: float, repair: str
         else:
             big, how = enlarge(part, (int(round((x1 - x0) * k)), int(round((y1 - y0) * k))), teach=near)
             told = {**told, "way": "auto", **how}
+        if fit:
+            big, touched = origin.mend(rgba, big, box=(x0, y0, x1 - x0, y1 - y0))
+            told["fitted"] = round(touched, 4)
         if found:
             found = found.within((x0 - l, y0 - t, x1 - l, y1 - t))
             big = borrow.lend(big, found, lambda a, n: one(a, n, method, strength=strength, bokeh=bokeh)[0])
@@ -138,7 +141,7 @@ def run_cli(a) -> int:
         rgba, info = PF.read(a.item)
         box = box_of(a.box, rgba.shape[1::-1])
         k = a.width / box[2] if a.width else a.scale
-        big, told = crop(rgba, box, k, a.repair, a.method, a.strength, a.bokeh, clear)
+        big, told = crop(rgba, box, k, a.repair, a.method, a.strength, a.bokeh, clear, a.fit)
         a.out.parent.mkdir(parents=True, exist_ok=True)
         PF.write(a.out, big, replace(info, grown=info.grown * k))
         o = origin.trace(rgba, big, clear=clear, box=box, steps=STEP if told.get("way") == "色数のまま" and k > 1 else 0.) if a.map else None
@@ -149,6 +152,8 @@ def run_cli(a) -> int:
         return 2
     mended = "・".join(n for n, on in (("雑音をならした", told.get("denoise")), ("ぼけを戻した", told.get("unblur"))) if on)
     print(f"{box[2]}×{box[3]} → {big.shape[1]}×{big.shape[0]} px（{k:.2f} 倍{'、' + mended if mended else ''}）　→ {a.out}")
+    if a.fit:
+        print(f"元の絵に合わせて直した所：{told.get('fitted', 0):.1%}")
     if o:
         print(f"由来：{origin.told(o.shares())}　→ {origin.beside(a.out)}")
     if a.clear:
@@ -169,6 +174,7 @@ def arguments(p) -> None:
     how.add_argument("--width", type=int, help="仕上がりの幅（px）。--scale の代わり")
     p.add_argument("--repair", choices=("自動", "しない"), default="自動", help="自動（既定）：雑音・ぼけを測り、傷んでいる時だけ直す（--method kirei・kukkiri は、いつも自分で決める）")
     p.add_argument("--method", choices=METHODS, default="auto", help="auto（既定）：元に忠実に。kirei：アニメ絵のぼけ・にじんだ色・小さな字を直し、線を細く濃く入れて、きれいにする。kukkiri：さらに、線を 1 本ずつ引き直し、最初からぼけている背景も直して、くっきりさせる")
+    p.add_argument("--fit", action="store_true", help=origin.MENDS)
     p.add_argument("--map", action="store_true", help=origin.HELP)
     p.add_argument("--from", dest="clear", type=Path, nargs="+", metavar="はっきりした絵", help=FROM)
     p.add_argument("--strength", type=float, default=100., help="--method kukkiri の、線を引き直す強さ（0〜100、既定 100。0 は kirei の線のまま）")

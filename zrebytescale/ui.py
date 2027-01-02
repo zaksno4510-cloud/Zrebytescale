@@ -40,7 +40,7 @@ SHOWN = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".web
 METHODS = {"auto": "標準", "kirei": "イラスト補正", "kukkiri": "輪郭強調"}
 MAP_NAME = "由来マップ"
 NAMES = ((origin.ENDING, "_" + MAP_NAME), ("一番よい1コマ", "最良フレーム"), ("描き直し_見やすい版", "視認性強調_描き直し"), ("合わない所", "不一致マップ"), ("重ねただけ", "合成のみ"), ("写真ごと", "画像別情報"), ("見る用", "表示用"), ("1コマ", "処理前"), ("_星.csv", "_恒星一覧.csv"))   # 命令の書く名前 → 画面での名前
-WORDS = NAMES + ((r"^由来：.*$", ""),                                   # 命令の説明 → 画面での言い方（由来の割合は、地図の横に出す）
+WORDS = NAMES + ((r"^元の絵に合わせて直した所：", "自動修正した範囲："), (r"^由来：.*$", ""),                                   # 命令の説明 → 画面での言い方（由来の割合は、地図の横に出す）
     (r"^(.*)　枠 ([\d,]+)　(\d+) コマから　レンズのぼけ ([\d.]+) px　雑音 ([\d.]+)", r"対象範囲：\2　使用フレーム：\3　推定ぼけ量：\4 px　ノイズ量：\5"),
     (r"^\s*写っている細かさは、コマの画素のおよそ ([\d.]+) 倍まで。", r"有効解像度：処理前の約 \1 倍。"),
     (r"新しい細かさは増えていません（雑音・ぼけ・圧縮の荒れを直しました）", "解像度の向上は見込めませんが、ノイズ・ぼけ・圧縮劣化を補正しました"),
@@ -418,6 +418,8 @@ class Desk:
                 raise UiError("対応していない出力サイズです")
             label = METHODS[how] + ("" if much == "1" else "4K" if much == "4K" else f"{much}倍")
             more = ["--method", how] + (["--strength", f"{power:g}", "--bokeh", "残す" if q.get("bokeh") else "直す"] if how == "kukkiri" else [])
+            if q.get("fit") and not str(q.get("text") or "").strip():
+                more += ["--fit"]
             if q.get("map"):
                 more += ["--map"]
             if q.get("clear"):
