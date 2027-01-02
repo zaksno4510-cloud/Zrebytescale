@@ -341,6 +341,7 @@ The blur estimate was tuned on 34 synthetic videos that include these seven. On 
 | Full HD → 4K, `auto` | 40 s | 2.2 GB |
 | Full HD → 4K, `kirei` | 46 s | 1.5 GB |
 | Full HD → 4K, `kukkiri` | 134 s | 1.8 GB |
+| Phone photo of 2000×1500, same size, `kirei` without / with `--unshake` (0.17.0) | 52 s / 141 s | |
 | Next frame of a sequence, only the mouth moves, Full HD → 4K | 1–2 s | 2.5 GB |
 | `sky`, 8 photos of 2048×1536, 2x | 53 s | 2.5 GB |
 | `sky --wide`, 80 colour photos of 1080×1920 | 5–8 min | |
